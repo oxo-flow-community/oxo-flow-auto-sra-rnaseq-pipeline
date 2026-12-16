@@ -146,12 +146,13 @@ outputs of the access/conversion/merge rules (`get_sra`, `sra_dump`,
 `merge_R1_data`, `merge_R2_data`, `merge_data`) live on the shared workdir
 paths (the staged `.sra` references, symlinks, dumped and merged FASTQ), so
 they run on compute nodes like the rest of the workflow. Engine 0.36 also
-rejects workflow/rule lifecycle hooks on the cluster path
-(Traitome/oxo-flow#1599), so the upstream onsuccess cleanup (`rm -rf
-02_read_align`) and optional success email now run inside the `DGE_analysis`
-rule shell; the optional upstream `onerror` failure-email hook is not
-declared (mail defaults false, as upstream) until the engine supports
-cluster lifecycle hooks.
+rejects workflow/rule execution hooks (`on_error`, `on_success`, `pre_exec`)
+on the cluster path (Traitome/oxo-flow#1599), so the upstream onsuccess
+cleanup (`rm -rf 02_read_align`) and optional success email now run inside
+the `DGE_analysis` rule shell, and the `pre_exec = "mkdir -p ..."` directory
+setup runs at the top of the `fastp`/`STAR` rule shells; the optional
+upstream `onerror` failure-email hook is not declared (mail defaults false,
+as upstream) until the engine supports cluster hooks.
 
 ## Fidelity
 

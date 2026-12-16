@@ -249,11 +249,11 @@ output = ["01_clean_data/{sample}_R1.fq", "01_clean_data/{sample}_R2.fq"]
 temp_output = ["01_clean_data/{sample}_R1.fq", "01_clean_data/{sample}_R2.fq"]
 when = "wildcard.paired == 'PAIRED'"
 log = "log/{sample}_fastp.log"
-pre_exec = "mkdir -p log"
 environment = { conda = "envs/preprocess.yaml" }
 priority = 30
 
 shell = """
+mkdir -p log
 fastp -w {threads} -i {input[0]} -I {input[1]} -o {output[0]} -O {output[1]} \\
 	-j log/{sample}.json -h log/{sample}.html &> log/{sample}_fastp.log
 """
@@ -269,11 +269,11 @@ output = ["01_clean_data/{sample}.fq"]
 temp_output = ["01_clean_data/{sample}.fq"]
 when = "wildcard.paired == 'SINGLE'"
 log = "log/{sample}_fastp.log"
-pre_exec = "mkdir -p log"
 environment = { conda = "envs/preprocess.yaml" }
 priority = 30
 
 shell = """
+mkdir -p log
 fastp -w {threads} -i {input[0]} -o {output[0]} \\
 	-j log/{sample}.json -h log/{sample}.html &> log/{sample}_fastp.log
 """
@@ -294,7 +294,6 @@ temp_output = ["02_read_align/{sample}_Aligned.sortedByCoord.out.bam"]
 when = "wildcard.paired == 'PAIRED'"
 log = "log/{sample}_Log.final.out"
 benchmark = "benchmark/STAR/{sample}.tsv"
-pre_exec = "mkdir -p log benchmark/STAR"
 environment = { conda = "envs/align.yaml" }
 # Wall-clock tripwire: a stalled STAR spins with no signal (live: 20h
 # at ~2% with the broken 2.7.1a). NOTE this is NOT stall detection —
@@ -306,6 +305,7 @@ environment = { conda = "envs/align.yaml" }
 priority = 40
 
 shell = """
+mkdir -p log benchmark/STAR
 STAR \
 	--genomeDir {config.index} \
 	--runThreadN {threads} \
@@ -341,11 +341,11 @@ temp_output = ["02_read_align/{sample}_Aligned.sortedByCoord.out.bam"]
 when = "wildcard.paired == 'SINGLE'"
 log = "log/{sample}_Log.final.out"
 benchmark = "benchmark/STAR/{sample}.tsv"
-pre_exec = "mkdir -p log benchmark/STAR"
 environment = { conda = "envs/align.yaml" }
 priority = 40
 
 shell = """
+mkdir -p log benchmark/STAR
 STAR \
 	--genomeDir {config.index} \
 	--runThreadN {threads} \

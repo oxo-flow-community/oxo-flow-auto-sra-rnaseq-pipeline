@@ -169,13 +169,13 @@ temp_output = ["02_read_align/{sample}_Aligned.sortedByCoord.out.bam"]
 when = "wildcard.runtype == 'paired-ended'"
 log = "log/{sample}_Log.final.out"
 benchmark = "benchmark/STAR/{sample}.tsv"
-pre_exec = "mkdir -p log benchmark/STAR"
 environment = { conda = "envs/align.yaml" }
 # Wall-clock tripwire, same as main.oxoflow (see its align_and_count note):
 # set as time_limit in [rules.resources] below.
 priority = 40
 
 shell = """
+mkdir -p log benchmark/STAR
 STAR \
 	--genomeDir {config.index} \
 	--runThreadN {threads} \
@@ -207,11 +207,11 @@ temp_output = ["02_read_align/{sample}_Aligned.sortedByCoord.out.bam"]
 when = "wildcard.runtype == 'single-ended'"
 log = "log/{sample}_Log.final.out"
 benchmark = "benchmark/STAR/{sample}.tsv"
-pre_exec = "mkdir -p log benchmark/STAR"
 environment = { conda = "envs/align.yaml" }
 priority = 40
 
 shell = """
+mkdir -p log benchmark/STAR
 STAR \
 	--genomeDir {config.index} \
 	--runThreadN {threads} \
