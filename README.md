@@ -140,6 +140,13 @@ python scripts/run_batch.py metadata/ --workflow main.oxoflow --cores 79
 oxo-flow run main.oxoflow --profile slurm    # submits to SLURM (see profiles/slurm.toml)
 ```
 
+All rules are cluster-eligible — no `localrule = true` declarations remain —
+so the slurm backend submits every rule as a scheduler job. Inputs and
+outputs of the access/conversion/merge rules (`get_sra`, `sra_dump`,
+`merge_R1_data`, `merge_R2_data`, `merge_data`) live on the shared workdir
+paths (the staged `.sra` references, symlinks, dumped and merged FASTQ), so
+they run on compute nodes like the rest of the workflow.
+
 ## Fidelity
 
 | Upstream rule | oxo-flow rule | Tool (version) | Notes |

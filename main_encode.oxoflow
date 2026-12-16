@@ -143,7 +143,6 @@ when = "wildcard.runtype == 'paired-ended'"
 log = "log/{sample}_fastp.log"
 script = "scripts/clean_encode.py --metadata {config.metadata} --sample {sample} --mode paired"
 environment = { conda = "envs/preprocess.yaml" }
-localrule = true
 priority = 30
 
 [rules.resources]
@@ -159,7 +158,6 @@ when = "wildcard.runtype == 'single-ended'"
 log = "log/{sample}_fastp.log"
 script = "scripts/clean_encode.py --metadata {config.metadata} --sample {sample} --mode single"
 environment = { conda = "envs/preprocess.yaml" }
-localrule = true
 priority = 30
 
 [rules.resources]

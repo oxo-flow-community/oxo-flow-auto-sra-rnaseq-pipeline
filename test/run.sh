@@ -25,6 +25,12 @@ check_wf() {
     "$OXO" debug "$wf" | grep -q '{config\.' && { echo "unexpanded config placeholders in debug output"; exit 1; } || true
 }
 
+echo "==> no localrule = true (the slurm cluster path rejects local rules)"
+if grep -nE '^[[:space:]]*localrule[[:space:]]*=[[:space:]]*true' main.oxoflow main_encode.oxoflow; then
+    echo "localrule = true found; remove it so --profile slurm can run" >&2
+    exit 1
+fi
+
 check_wf main.oxoflow
 check_wf main_encode.oxoflow
 

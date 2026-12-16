@@ -174,7 +174,6 @@ input = ["{config.metadata}"]
 output = []
 script = "scripts/get_sra.py --metadata {config.metadata} --sra-data-path {config.sra_data_path} --separator {config.srr_separator}"
 environment = { conda = "envs/count.yaml" }
-localrule = true
 
 [[rules]]
 name = "sra_dump"
@@ -186,7 +185,6 @@ environment = { conda = "envs/download.yaml" }
 depends_on = ["get_sra"]
 # fasterq-dump on a full sample takes ~15-30 min; the bound catches
 # stalls instead of letting them spin silently (see align_and_count).
-localrule = true
 # schedule the dumps before the merges (p20): the producers must start
 # first so the interleaved consume-and-delete has something to consume
 priority = 25
@@ -211,7 +209,6 @@ environment = { conda = "envs/count.yaml" }
 # merge timeout failures). depends_on expands to all sra_dump
 # instances, restoring the real producer->consumer order.
 depends_on = ["get_sra", "sra_dump"]
-localrule = true
 priority = 20
 
 [rules.resources]
@@ -227,7 +224,6 @@ when = "wildcard.paired == 'PAIRED'"
 script = "scripts/merge_reads.py --metadata {config.metadata} --separator {config.srr_separator} --sample {sample} --read 2 --output {output[0]}"
 environment = { conda = "envs/count.yaml" }
 depends_on = ["get_sra", "sra_dump"]
-localrule = true
 priority = 20
 
 [rules.resources]
@@ -246,7 +242,6 @@ environment = { conda = "envs/count.yaml" }
 # dump FASTQs (sra/{srr}.fastq) are discovered inside the script and
 # deleted once consumed.
 depends_on = ["get_sra", "sra_dump"]
-localrule = true
 priority = 20
 
 [rules.resources]
