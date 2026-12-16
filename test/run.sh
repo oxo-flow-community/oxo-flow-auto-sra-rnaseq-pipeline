@@ -25,6 +25,18 @@ check_wf() {
     "$OXO" debug "$wf" | grep -q '{config\.' && { echo "unexpanded config placeholders in debug output"; exit 1; } || true
 }
 
+echo "==> no localrule = true (the slurm cluster path rejects local rules)"
+if grep -nE '^[[:space:]]*localrule[[:space:]]*=[[:space:]]*true' main.oxoflow main_encode.oxoflow; then
+    echo "localrule = true found; remove it so --profile slurm can run" >&2
+    exit 1
+fi
+
+echo "==> no lifecycle/exec hooks (engine 0.36 rejects them on the cluster path, #1599)"
+if grep -nE '^[[:space:]]*(on_error|on_success|pre_exec)[[:space:]]*=' main.oxoflow main_encode.oxoflow; then
+    echo "lifecycle/exec hook found; inline it or wait for cluster hook support (Traitome/oxo-flow#1599)" >&2
+    exit 1
+fi
+
 check_wf main.oxoflow
 check_wf main_encode.oxoflow
 
