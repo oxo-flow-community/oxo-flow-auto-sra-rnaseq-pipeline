@@ -31,6 +31,12 @@ if grep -nE '^[[:space:]]*localrule[[:space:]]*=[[:space:]]*true' main.oxoflow m
     exit 1
 fi
 
+echo "==> no lifecycle hooks (engine 0.36 rejects them on the cluster path, #1599)"
+if grep -nE '^[[:space:]]*(on_error|on_success)[[:space:]]*=' main.oxoflow main_encode.oxoflow; then
+    echo "lifecycle hook found; inline it or wait for cluster hook support (Traitome/oxo-flow#1599)" >&2
+    exit 1
+fi
+
 check_wf main.oxoflow
 check_wf main_encode.oxoflow
 

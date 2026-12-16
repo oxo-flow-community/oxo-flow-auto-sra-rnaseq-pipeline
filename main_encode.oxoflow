@@ -48,33 +48,25 @@
 #   first-attempt value 10000 (--limitBAMsortRAM 10000000000, resources
 #   memory "10G").
 # - Snakemake workflow-level onsuccess (rmtree 02_read_align + email) is
-#   attached to the final rule DGE_analysis as on_success.
-# - Snakemake workflow-level onerror email is ported as the [workflow]
-#   on_error hook (fires on engine >= 0.17.0; older engines ignore the
-#   unknown key): the same scripts/send_mail.py call as on_success, with
-#   subject "snakemake run failed" and the run counters + workflow name
-#   in the body. Best-effort like every hook — a failure to notify is a
-#   warning, never a run-status change. No-op unless mail = true.
+#   carried by the final rule DGE_analysis shell: after Rscript succeeds it
+#   removes 02_read_align and sends the optional success email (mail=false
+#   default; notification failure never fails the rule). This replaces an
+#   on_success lifecycle hook, which engine 0.36 rejects on the Slurm
+#   cluster path (Traitome/oxo-flow#1599).
+# - Snakemake workflow-level onerror email: the engine 0.36 Slurm cluster
+#   path rejects [workflow] on_error hooks (Traitome/oxo-flow#1599), so the
+#   optional failure email hook is not declared here (mail defaults false,
+#   as upstream). Restore it when the engine supports cluster hooks.
 
 [workflow]
 name = "oxo-flow-auto-sra-rnaseq-pipeline-encode"
 version = "1.0.0"
 description = "ENCODE-style RNA-seq from pre-downloaded FASTQ files to differential expression: fastp trimming, STAR alignment with gene counts, bigWig signal tracks, merged count matrix, DESeq2 with ashr shrinkage — oxo-flow port of xuzhougeng/auto_sra_rnaseq_pipeline Snakefile_ENCODE"
 author = "oxo-flow-community"
-# Failure email (upstream Snakefile onerror). Engine >= 0.17.0 runs this
-# shell once in the workflow root when the run reaches a terminal state
-# with at least one failed rule; older engines ignore the unknown key.
-# Rendered with {config.*} plus {succeeded}/{failed}/{skipped}/{workdir}.
-# Guarded by mail (default false = no-op); best-effort, never changes the
-# run's exit status. Uses the same scripts/send_mail.py as on_success.
-on_error = """
-if [ "{config.mail}" = "true" ]; then
-    python scripts/send_mail.py "snakemake run failed" "snakemake run failed
-Workflow: oxo-flow-auto-sra-rnaseq-pipeline-encode ({config.db_id})
-succeeded: {succeeded}, failed: {failed}, skipped: {skipped}
-workdir: {workdir}" {config.sender} {config.sender_password} {config.mail_to}
-fi
-"""
+# NOTE: the upstream failure-email hook (Snakemake onerror -> oxo-flow
+# [workflow] on_error) is intentionally not declared because engine 0.36
+# rejects lifecycle hooks on the Slurm cluster path (Traitome/oxo-flow#1599).
+# mail defaults false (upstream default); restore the hook when supported.
 
 [config]
 # STAR index dir and GTF (upstream keys index / GTF).
@@ -90,7 +82,8 @@ metadata = "test/fixtures/metadata/ENCODE_example.txt"
 # DB_ID — upstream: basename(metadata).replace(".txt", "").
 db_id = "ENCODE_example"
 # Email notification (upstream onsuccess + onerror). Keep off unless SMTP
-# is configured — the [workflow] on_error hook reuses these same keys.
+# is configured — the DGE_analysis success shell reuses these keys
+# (failure email hook unavailable on the cluster path, see top comment).
 mail = false
 sender = ""
 sender_password = ""
@@ -297,19 +290,21 @@ priority = 35
 
 [[rules]]
 name = "DGE_analysis"
-description = "DESeq2 differential analysis with ashr shrinkage (upstream DGE_analysis, DESeq2_diff_encode.R); on_success carries the upstream onsuccess cleanup (rmtree 02_read_align) and optional email"
+description = "DESeq2 differential analysis with ashr shrinkage (upstream DGE_analysis, DESeq2_diff_encode.R); on success removes 02_read_align and sends the optional success email in-rule (cluster-compatible replacement for on_success)"
 input = ["03_merged_counts/{config.db_id}.tsv", "{config.metadata}"]
 output = ["05_DGE_analysis/{config.db_id}.Rds"]
 environment = { conda = "envs/deseq2.yaml" }
 priority = 35
 
-on_success = """
-rm -rf 02_read_align
+shell = """
+set -e
+Rscript scripts/DESeq2_diff_encode.R "{input[0]}" "{input[1]}" "{output[0]}"
+if [ -d 02_read_align ]; then
+    find 02_read_align -depth -delete || true
+fi
 if [ "{config.mail}" = "true" ]; then
     python scripts/send_mail.py "snakemake run successful" "snakemake run successful
 Following jobs fininished:
- {config.db_id}.Rds" {config.sender} {config.sender_password} {config.mail_to}
+ {config.db_id}.Rds" {config.sender} {config.sender_password} {config.mail_to} || true
 fi
 """
-
-shell = "Rscript scripts/DESeq2_diff_encode.R \"{input[0]}\" \"{input[1]}\" \"{output[0]}\""
