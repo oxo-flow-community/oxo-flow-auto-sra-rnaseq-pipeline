@@ -103,6 +103,29 @@ class CleanEncodeTests(unittest.TestCase):
         self.assertIn("invalid sample", res.stderr)
         self.assertEqual(support.load_records(self.tmp / "stub_state", "fastp"), [])
 
+    def test_early_validation_failure_clears_stale_outputs_and_log(self):
+        self.write_inputs(["ENCFF005"])
+        meta = self.write_meta([enc_row("S1", "ENCFF005", "", "single-ended")])
+        out_dir = self.work / "01_clean_data"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        paired_outs = [out_dir / "S1_R1.fq", out_dir / "S1_R2.fq"]
+        for out in paired_outs:
+            out.write_text("stale\n")
+        log = self.work / "log" / "S1_fastp.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("stale log\n")
+        res = self.run_clean(meta, "S1", "paired")  # runtype mismatch
+        self.assertNotEqual(res.returncode, 0)
+        for out in paired_outs:
+            self.assertFalse(out.exists())
+        self.assertFalse(log.exists())
+        out = out_dir / "S1.fq"
+        out.write_text("stale\n")
+        meta = self.write_meta([enc_row("S1", "MISSING", "", "single-ended")])
+        res = self.run_clean(meta, "S1", "single")  # input missing
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(out.exists())
+
     def test_runtype_mismatch_and_missing_input(self):
         self.write_inputs(["ENCFF005"])
         meta = self.write_meta([enc_row("S1", "ENCFF005", "", "single-ended")])

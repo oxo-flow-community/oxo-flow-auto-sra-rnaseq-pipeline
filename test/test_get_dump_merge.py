@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -17,6 +18,11 @@ HEADER = ["Dataset", "GSE", "GSM", "gene", "method", "celline", "group",
 
 def meta_rows(sample, srr, paired="PAIRED"):
     return [["D", "GSE1", sample, "G", "ko", "C", "treat", "n", "SRA", "P", srr, paired]]
+
+
+def fq_text(srr, side=None):
+    label = f"{srr}_{side}" if side else srr
+    return f"@{label}\nACGTACGT\n+\nIIIIIIII\n"
 
 
 def load_script(name):
@@ -200,6 +206,16 @@ class DumpSraTests(unittest.TestCase):
         self.assertIn("no non-empty FASTQ", res.stderr)
         self.assertFalse((self.work / "sra" / "S1.dumped").exists())
 
+    def test_early_validation_failure_clears_marker(self):
+        (self.work / "sra").mkdir(parents=True, exist_ok=True)
+        marker = self.work / "sra" / "S1.dumped"
+        marker.write_text("ok\n")
+        meta = self.write_meta(meta_rows("S2", "SRR2"))
+        res = self.run_dump(meta, "S1")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("not found in metadata", res.stderr)
+        self.assertFalse(marker.exists())
+
     def test_unknown_sample_and_bad_srr_rejected(self):
         meta = self.write_meta(meta_rows("S1", "SRR1"))
         res = self.run_dump(meta, "NOPE")
@@ -239,13 +255,13 @@ class MergeReadsTests(unittest.TestCase):
         support.write_tsv(meta, HEADER, meta_rows(sample, srr, paired))
         return meta
 
-    def run_merge(self, meta, sample, read, output, extra=None):
+    def run_merge(self, meta, sample, read, output, extra=None, env=None):
         cmd = [sys.executable, str(SCRIPTS / "merge_reads.py"),
                "--metadata", str(meta), "--separator", ",", "--sample", sample,
                "--read", read, "--output", output]
         if extra:
             cmd.extend(extra)
-        return support.run_cmd(cmd, cwd=self.work, env=self.env)
+        return support.run_cmd(cmd, cwd=self.work, env=env or self.env)
 
     def test_paired_merge_content_then_cleanup_and_marker_invalidation(self):
         contents = self.stage_paired("S1", ["SRR1", "SRR2"])
@@ -361,7 +377,7 @@ class MergeReadsTests(unittest.TestCase):
                "--wait-seconds", "2", "--poll-seconds", "0.05"]
         res = support.run_cmd(cmd, cwd=self.work, env=env)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("regenerating them via dump_sra.py", res.stderr)
+        self.assertIn("regenerating via sample-locked staging recovery", res.stderr)
         out = self.work / "00_raw_data" / "S1.fq"
         self.assertTrue(out.is_file() and out.stat().st_size > 0)
         self.assertFalse((self.work / "sra" / "S1.dumped").exists())
@@ -374,6 +390,144 @@ class MergeReadsTests(unittest.TestCase):
                              ["--wait-seconds", "0.2", "--poll-seconds", "0.05"])
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("never appeared", res.stderr)
+
+    def stage_sra_archives(self, srrs):
+        for srr in srrs:
+            path = self.work / "sra" / srr / f"{srr}.sra"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"SRA:{srr}\n")
+
+    def test_stale_output_cleared_on_early_validation_failure(self):
+        meta = self.write_meta("S1", "SRR1", paired="PAIRED")
+        out = self.work / "00_raw_data" / "S1_R1.fq"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("stale-output\n")
+        res = self.run_merge(meta, "S1", "0", "00_raw_data/S1_R1.fq")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(out.exists(), "stale merged output must be cleared on validation failure")
+
+    def test_recovery_failure_retains_marker_and_retries(self):
+        self.stage_sra_archives(["SRR1"])
+        meta = self.write_meta("S1", "SRR1", paired="SINGLE")
+        (self.work / "sra" / "S1.dumped").write_text("ok\n")
+        fail_env = dict(self.env, STUB_FASTERQ_FAIL_SRRS="SRR1", STUB_FASTERQ_SLEEP="0")
+        res = self.run_merge(meta, "S1", "0", "00_raw_data/S1.fq", env=fail_env)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue((self.work / "sra" / "S1.dumped").exists(), "marker must survive failed recovery")
+        self.assertFalse((self.work / "sra" / "SRR1.fastq").exists())
+        self.assertEqual(list((self.work / "sra").glob(".staging*")), [])
+        # Next attempt retries recovery immediately from the retained marker.
+        env = dict(self.env, STUB_FASTERQ_SLEEP="0")
+        res = self.run_merge(meta, "S1", "0", "00_raw_data/S1.fq")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((self.work / "00_raw_data" / "S1.fq").read_text(), fq_text("SRR1"))
+        self.assertFalse((self.work / "sra" / "S1.dumped").exists())
+        self.assertEqual(list((self.work / "sra").glob("*.done")), [])
+        self.assertEqual(list((self.work / "sra").glob(".staging*")), [])
+
+    def test_concurrent_paired_recovery_serializes_and_preserves_outputs(self):
+        self.stage_sra_archives(["SRR1", "SRR2"])
+        meta = self.write_meta("S1", "SRR1,SRR2")
+        (self.work / "sra" / "S1.dumped").write_text("ok\n")
+        env = dict(self.env, STUB_PAIRED_SRRS="SRR1,SRR2", STUB_FASTERQ_SLEEP="0.15")
+        cmd1 = [sys.executable, str(SCRIPTS / "merge_reads.py"), "--metadata", str(meta),
+                "--separator", ",", "--sample", "S1", "--read", "1",
+                "--output", "00_raw_data/S1_R1.fq", "--wait-seconds", "5"]
+        cmd2 = [sys.executable, str(SCRIPTS / "merge_reads.py"), "--metadata", str(meta),
+                "--separator", ",", "--sample", "S1", "--read", "2",
+                "--output", "00_raw_data/S1_R2.fq", "--wait-seconds", "5"]
+        p1 = subprocess.Popen(cmd1, cwd=str(self.work), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p2 = subprocess.Popen(cmd2, cwd=str(self.work), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        _, err1 = p1.communicate(timeout=60)
+        _, err2 = p2.communicate(timeout=60)
+        self.assertEqual(p1.returncode, 0, err1.decode())
+        self.assertEqual(p2.returncode, 0, err2.decode())
+        out1 = self.work / "00_raw_data" / "S1_R1.fq"
+        out2 = self.work / "00_raw_data" / "S1_R2.fq"
+        self.assertEqual(out1.read_text(), fq_text("SRR1", "1") + fq_text("SRR2", "1"))
+        self.assertEqual(out2.read_text(), fq_text("SRR1", "2") + fq_text("SRR2", "2"))
+        recs = support.load_records(self.tmp / "stub_state", "fasterq-dump")
+        self.assertEqual(len(recs), 2, "one sample-locked recovery, not one per mate")
+        self.assertLessEqual(support.max_overlap(recs), 1)
+        self.assertEqual(list((self.work / "sra").glob("*.fastq")), [])
+        self.assertEqual(list((self.work / "sra").glob("*.dumped")), [])
+        self.assertEqual(list((self.work / "sra").glob("*.done")), [])
+        self.assertEqual(list((self.work / "sra").glob(".staging*")), [])
+
+    def test_recovery_skips_consumed_sibling_and_leaves_no_orphan_mate(self):
+        self.stage_sra_archives(["SRR1"])
+        meta = self.write_meta("S1", "SRR1")
+        (self.work / "sra" / "S1.dumped").write_text("ok\n")
+        (self.work / "sra" / "S1.merge2.done").write_text("ok\n")
+        env = dict(self.env, STUB_PAIRED_SRRS="SRR1", STUB_FASTERQ_SLEEP="0")
+        res = support.run_cmd([
+            sys.executable, str(SCRIPTS / "merge_reads.py"), "--metadata", str(meta),
+            "--separator", ",", "--sample", "S1", "--read", "1",
+            "--output", "00_raw_data/S1_R1.fq", "--wait-seconds", "5",
+        ], cwd=self.work, env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((self.work / "00_raw_data" / "S1_R1.fq").read_text(), fq_text("SRR1", "1"))
+        self.assertEqual(list((self.work / "sra").glob("*.fastq")), [], "must not publish orphan _2")
+        self.assertEqual(list((self.work / "sra").glob("*.dumped")), [])
+        self.assertEqual(list((self.work / "sra").glob("*.done")), [])
+
+    def test_concurrent_recovery_does_not_clobber_existing_sibling_mate(self):
+        self.stage_sra_archives(["SRR1", "SRR2"])
+        meta = self.write_meta("S1", "SRR1,SRR2")
+        (self.work / "sra" / "S1.dumped").write_text("ok\n")
+        mate2 = {}
+        for srr in ("SRR1", "SRR2"):
+            text = f"@{srr}_2\nEXISTINGMATE\n+\nIIII\n"
+            (self.work / "sra" / f"{srr}_2.fastq").write_text(text)
+            mate2[srr] = text
+        env = dict(self.env, STUB_PAIRED_SRRS="SRR1,SRR2", STUB_FASTERQ_SLEEP="0.2")
+        cmd1 = [sys.executable, str(SCRIPTS / "merge_reads.py"), "--metadata", str(meta),
+                "--separator", ",", "--sample", "S1", "--read", "1",
+                "--output", "00_raw_data/S1_R1.fq", "--wait-seconds", "5"]
+        cmd2 = [sys.executable, str(SCRIPTS / "merge_reads.py"), "--metadata", str(meta),
+                "--separator", ",", "--sample", "S1", "--read", "2",
+                "--output", "00_raw_data/S1_R2.fq", "--wait-seconds", "5"]
+        p1 = subprocess.Popen(cmd1, cwd=str(self.work), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p2 = subprocess.Popen(cmd2, cwd=str(self.work), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        _, err1 = p1.communicate(timeout=60)
+        _, err2 = p2.communicate(timeout=60)
+        self.assertEqual(p1.returncode, 0, err1.decode())
+        self.assertEqual(p2.returncode, 0, err2.decode())
+        self.assertEqual(
+            (self.work / "00_raw_data" / "S1_R1.fq").read_text(),
+            fq_text("SRR1", "1") + fq_text("SRR2", "1"),
+        )
+        self.assertEqual(
+            (self.work / "00_raw_data" / "S1_R2.fq").read_text(),
+            mate2["SRR1"] + mate2["SRR2"],
+        )
+        self.assertEqual(list((self.work / "sra").glob("*.fastq")), [])
+        self.assertEqual(list((self.work / "sra").glob("*.dumped")), [])
+        self.assertEqual(list((self.work / "sra").glob("*.done")), [])
+
+    def test_waiters_never_see_partial_final_fastq_during_recovery(self):
+        self.stage_sra_archives(["SRR1"])
+        meta = self.write_meta("S1", "SRR1", paired="SINGLE")
+        (self.work / "sra" / "S1.dumped").write_text("ok\n")
+        env = dict(self.env, STUB_FASTERQ_PARTIAL_SLEEP="0.4", STUB_FASTERQ_SLEEP="0")
+        cmd = [sys.executable, str(SCRIPTS / "merge_reads.py"), "--metadata", str(meta),
+               "--separator", ",", "--sample", "S1", "--read", "0",
+               "--output", "00_raw_data/S1.fq", "--wait-seconds", "5"]
+        proc = subprocess.Popen(cmd, cwd=str(self.work), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        final = self.work / "sra" / "SRR1.fastq"
+        saw_absent = False
+        while proc.poll() is None:
+            if final.exists():
+                # Final paths are only published by atomic rename after verify.
+                self.assertEqual(final.read_text(), fq_text("SRR1"))
+                break
+            saw_absent = True
+            time.sleep(0.02)
+        _, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err.decode())
+        self.assertTrue(saw_absent, "final FASTQ should not be visible before recovery publication")
+        self.assertEqual((self.work / "00_raw_data" / "S1.fq").read_text(), fq_text("SRR1"))
+        self.assertEqual(list((self.work / "sra").glob(".staging*")), [])
 
     def test_metadata_mismatches_and_invalid_sample_rejected(self):
         meta = self.write_meta("S1", "SRR1", paired="PAIRED")

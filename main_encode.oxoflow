@@ -185,12 +185,12 @@ shell = """
 set -eu
 mkdir -p log 02_read_align benchmark/STAR
 rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out"
-rm -rf -- "02_read_align/{sample}_STARtmp"
+rm -rf -- "02_read_align/{sample}__STARtmp"
 on_exit() {
     rc=$?
     if [ "$rc" -ne 0 ]; then
         rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out" || :
-        rm -rf -- "02_read_align/{sample}_STARtmp" || :
+        rm -rf -- "02_read_align/{sample}__STARtmp" || :
     fi
     exit "$rc"
 }
@@ -236,12 +236,12 @@ shell = """
 set -eu
 mkdir -p log 02_read_align benchmark/STAR
 rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out"
-rm -rf -- "02_read_align/{sample}_STARtmp"
+rm -rf -- "02_read_align/{sample}__STARtmp"
 on_exit() {
     rc=$?
     if [ "$rc" -ne 0 ]; then
         rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out" || :
-        rm -rf -- "02_read_align/{sample}_STARtmp" || :
+        rm -rf -- "02_read_align/{sample}__STARtmp" || :
     fi
     exit "$rc"
 }

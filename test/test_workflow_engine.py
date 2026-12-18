@@ -241,6 +241,8 @@ class EngineRunTests(unittest.TestCase):
             self.assertEqual(values["ENSG000003"][sample], 30)
         self.assertEqual(list((work / "sra").glob("*.dumped")), [])
         self.assertEqual(list((work / "sra").glob("*.fastq")), [])
+        self.assertEqual(list((work / "sra").glob("*.done")), [])
+        self.assertEqual(list((work / "sra").glob(".staging*")), [])
         self.assertEqual(list((work / "00_raw_data").glob("*.tmp*")), [])
         # Stub evidence.
         state = tmp / "stub_state"
@@ -271,6 +273,8 @@ class EngineRunTests(unittest.TestCase):
         self.assertEqual((work / "04_bigwig" / "PAIRED1.bw").read_bytes(), first_bw)
         self.assertFalse((work / "02_read_align").exists())
         self.assertEqual(list((work / "sra").glob("*.dumped")), [])
+        self.assertEqual(list((work / "sra").glob("*.done")), [])
+        self.assertEqual(list((work / "sra").glob(".staging*")), [])
         fq = support.load_records(state, "fasterq-dump")
         self.assertEqual(len(fq), 10)
         self.assertLessEqual(support.max_overlap(fq), 2)

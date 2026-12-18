@@ -175,19 +175,24 @@ class ShellRuleTests(unittest.TestCase):
                 for path in outputs:
                     self.assertTrue((self.work / path).is_file())
                 self.assertTrue((self.work / "log" / f"{sample}_Log.final.out").is_file())
+                tmpdir = self.work / "02_read_align" / f"{sample}__STARtmp"
+                self.assertFalse(tmpdir.exists())
                 recs = support.load_records(self.tmp / "stub_state", "STAR")
                 self.assertEqual(len(recs), 1)
                 self.assertEqual(recs[0]["opts"]["--outTmpKeep"], "None")
-                # Failure injection removes stale/partial outputs.
+                # Failure injection removes stale/partial outputs and STARtmp.
                 for path in outputs:
                     (self.work / path).write_text("stale\n")
                 (self.work / "log" / f"{sample}_Log.final.out").write_text("stale\n")
+                tmpdir.mkdir(parents=True, exist_ok=True)
+                (tmpdir / "stale").write_text("stale\n")
                 fail_env = dict(env, STUB_STAR_FAIL_SAMPLES=sample)
                 res = self.run_shell(shell, fail_env)
                 self.assertNotEqual(res.returncode, 0)
                 for path in outputs:
                     self.assertFalse((self.work / path).exists(), f"stale output left: {path}")
                 self.assertFalse((self.work / "log" / f"{sample}_Log.final.out").exists())
+                self.assertFalse(tmpdir.exists(), "STAR <prefix>_STARtmp must be cleaned")
                 res = self.run_shell(shell, env)
                 self.assertEqual(res.returncode, 0, res.stderr)
 

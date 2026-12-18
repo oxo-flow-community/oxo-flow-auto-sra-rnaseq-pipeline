@@ -52,20 +52,26 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def build_fastp_argv(mode: str, sample: str, r1: str, r2: str = ""):
+def output_paths(mode: str, sample: str) -> list:
+    if mode == "paired":
+        return [f"01_clean_data/{sample}_R1.fq", f"01_clean_data/{sample}_R2.fq"]
+    return [f"01_clean_data/{sample}.fq"]
+
+
+def build_fastp_argv(mode: str, sample: str, r1: str, r2: str = "",
+                     outputs=None):
+    outputs = outputs if outputs is not None else output_paths(mode, sample)
     logs = [
         "-j", f"log/{sample}.json",
         "-h", f"log/{sample}.html",
     ]
     if mode == "paired":
-        outputs = [f"01_clean_data/{sample}_R1.fq", f"01_clean_data/{sample}_R2.fq"]
         argv = [
             "fastp", "-w", str(FASTP_THREADS),
             "-i", r1, "-I", r2,
             "-o", outputs[0], "-O", outputs[1],
         ] + logs
     else:
-        outputs = [f"01_clean_data/{sample}.fq"]
         argv = [
             "fastp", "-w", str(FASTP_THREADS),
             "-i", r1,
@@ -81,6 +87,19 @@ def main() -> None:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)
+
+    # Clear stale rule outputs/log before metadata validation: an early
+    # validation failure must not leave an older output that looks valid.
+    outputs = output_paths(args.mode, sample)
+    log_path = f"log/{sample}_fastp.log"
+    os.makedirs("log", exist_ok=True)
+    os.makedirs("01_clean_data", exist_ok=True)
+    for path in outputs:
+        if os.path.isdir(path) and not os.path.islink(path):
+            print(f"error: output path is a directory: {path}", file=sys.stderr)
+            sys.exit(1)
+        remove_path(path)
+    remove_path(log_path)
 
     df = pd.read_csv(args.metadata, sep="\t")
 
@@ -119,19 +138,7 @@ def main() -> None:
         print(f"error: input FASTQ not found: {r2}", file=sys.stderr)
         sys.exit(1)
 
-    argv, outputs = build_fastp_argv(args.mode, sample, r1, r2)
-    os.makedirs("log", exist_ok=True)
-    os.makedirs("01_clean_data", exist_ok=True)
-    log_path = f"log/{sample}_fastp.log"
-
-    # Clear stale rule outputs/log before running so a failed rerun cannot
-    # leave an older output that looks valid.
-    for path in outputs:
-        if os.path.isdir(path) and not os.path.islink(path):
-            print(f"error: output path is a directory: {path}", file=sys.stderr)
-            sys.exit(1)
-        remove_path(path)
-    remove_path(log_path)
+    argv, outputs = build_fastp_argv(args.mode, sample, r1, r2, outputs=outputs)
 
     with open(log_path, "wb") as log_fh:
         completed = subprocess.run(argv, stdout=log_fh, stderr=subprocess.STDOUT, check=False)

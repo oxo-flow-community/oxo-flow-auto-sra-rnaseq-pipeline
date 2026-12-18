@@ -69,7 +69,9 @@ git clone https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipelin
   threads (`data_clean_pair`), 10 (`bamtobw`), 4 (`build_bam_index`).
 - **Tools**: conda environments with pinned versions — see `envs/`
   (`align`, `preprocess`, `download`, `count`, `deseq2`). oxo-flow sets up
-  each environment automatically on first run.
+  each environment automatically on first run. `sra_dump` and the three
+  merge rules run in the `download` env because merge resume recovery may
+  invoke `fasterq-dump`; `get_sra` and `combine_count` use `count`.
 
 ## Usage
 
@@ -175,11 +177,11 @@ supports cluster hooks.
 | Upstream rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | get_sra | `get_sra` | python 3.11 + pandas 3.0.5 | run: block ported to `scripts/get_sra.py` (identical symlink logic, hardened: identifiers validated, symlinks replaced atomically via temp-link + rename so stale/broken links are retargeted instead of raising `FileExistsError`). Single-instance script rule (oxo-flow fans out over `{sample}`/`{pair_id}` only); iterates the same metadata SRR values. Splits multi-SRR values on `srr_separator` like the upstream merge input functions and run.py `check_sra_files` (upstream get_sra itself does not split — latent bug for multi-SRR rows). No declared outputs (per-SRR paths are dynamic). |
-| data_conversion_pair | `sra_dump` | sra-tools 3.1.1 | `fasterq-dump sra/<SRR> -O sra` identical per SRR, one rule instance per sample; global `limit_dump` cap preserved: `[resource_groups] limit_dump = { max = 2 }` (upstream run.py `--resources limit_dump=2`). Each rule instance runs its SRRs sequentially (one fasterq-dump worker per rule, so two instances = at most two concurrent dumps; the old per-rule 2-worker pool multiplied to four). Stale per-SRR FASTQs and the marker are cleared before dumping; the marker is written atomically after verifying non-empty outputs, and is invalidated/recovered on merge rerun. The `when = "wildcard.paired == 'PAIRED'"` gate routes it to paired samples. Script deps (python/pandas) join the download env — oxo-flow runs one environment per rule, upstream split input function (base env) and command (download env). |
+| data_conversion_pair | `sra_dump` | sra-tools 3.1.1 | `fasterq-dump sra/<SRR> -O <staging>` identical per SRR, one rule instance per sample; global `limit_dump` cap preserved: `[resource_groups] limit_dump = { max = 2 }` (upstream run.py `--resources limit_dump=2`). Each rule instance runs its SRRs sequentially (one fasterq-dump worker per rule, so two instances = at most two concurrent dumps; the old per-rule 2-worker pool multiplied to four). Normal runs clear the marker/merge-completion markers and stale outputs before staging, verify non-empty outputs, publish all files atomically with `os.replace`, then write the marker atomically. `recover_sample()` (called by merge rules in the `download` env) stages and atomically publishes only missing, unconsumed read-side files while keeping the existing marker until recovery succeeds. The `when = "wildcard.paired == 'PAIRED'"` gate routes it to paired samples. Script deps (python/pandas) join the download env — oxo-flow runs one environment per rule, upstream split input function (base env) and command (download env). |
 | data_conversion_single | `sra_dump` (same rule) | sra-tools 3.1.1 | Ported: fasterq-dump derives the output naming from the archive itself, so the two upstream rules collapse into one script rule (single-end archives produce `sra/{SRR}.fastq`; `scripts/dump_sra.py` verifies either output shape). Upstream needed two rules only because its DAG declared the output names statically. Per-sample routing via sample-group metadata (`paired = "PAIRED"/"SINGLE"`) + `when` gates. |
-| merge_R1_data | `merge_R1_data` | coreutils `cat` (via python script) | Input function `get_merged_input_data_R1` ported to `scripts/merge_reads.py --read 1`; identical `cat … > 00_raw_data/{sample}_R1.fq` semantics but written atomically (temp in output dir + fsync + rename) before consuming/deleting per-SRR FASTQs; the shared dump marker is invalidated once no sample FASTQ remains, and a marker with missing inputs triggers recovery via `dump_sra.py` instead of a 90-minute poll. Gated to PAIRED samples. `limit_merge` cap preserved: 1 unit per rule + `[resource_groups] limit_merge = { max = 2 }` (upstream run.py `--resources limit_merge=2`). |
-| merge_R2_data | `merge_R2_data` | coreutils `cat` (via python script) | Same as above, `--read 2`. |
-| merge_data | `merge_data` | coreutils `cat` (via python script) | Ported single-end branch: `scripts/merge_reads.py --read 0` consumes `sra/{SRR}.fastq` and writes `00_raw_data/{sample}.fq` atomically with marker invalidation/recovery; gated to SINGLE samples; same `limit_merge` cap. `--read 0` fails fast on a PAIRED sample (metadata `paired` column), matching upstream run.py's validation. |
+| merge_R1_data | `merge_R1_data` | coreutils `cat` (via python script) | Input function `get_merged_input_data_R1` ported to `scripts/merge_reads.py --read 1`; identical `cat … > 00_raw_data/{sample}_R1.fq` semantics but written atomically (temp in output dir + fsync + rename) before consuming/deleting per-SRR FASTQs. Runs in `envs/download.yaml` (python/pandas + sra-tools) because a dump marker with missing FASTQs triggers sample-locked, staged `fasterq-dump` recovery instead of a 90-minute poll; recovery publishes only missing unconsumed files for this read side and keeps the marker until all mates complete. Per-read completion markers (`sra/<sample>.merge<read>.done`) let the last mate invalidate the shared dump marker without a concurrent R1/R2 recovery clobbering the other mate. Gated to PAIRED samples. `limit_merge` cap preserved: 1 unit per rule + `[resource_groups] limit_merge = { max = 2 }` (upstream run.py `--resources limit_merge=2`). |
+| merge_R2_data | `merge_R2_data` | coreutils `cat` (via python script) | Same as above, `--read 2`, in the download env. |
+| merge_data | `merge_data` | coreutils `cat` (via python script) | Ported single-end branch: `scripts/merge_reads.py --read 0` consumes `sra/{SRR}.fastq` and writes `00_raw_data/{sample}.fq` atomically with sample-locked recovery, per-read marker completion, and dump-marker invalidation; runs in the download env; gated to SINGLE samples; same `limit_merge` cap. `--read 0` fails fast on a PAIRED sample (metadata `paired` column), matching upstream run.py's validation. |
 | data_clean_pair | `data_clean_pair` | fastp 1.3.6 | Same fastp flags (`-w`, `-i/-I`, `-o/-O`, `-j log/{sample}.json`, `-h log/{sample}.html`); stdout/stderr redirected POSIX-portably with `> log/{sample}_fastp.log 2>&1` (the upstream bash-only `&>` backgrounds fastp under dash), strict shell, stale outputs removed, partial outputs removed on failure, non-empty outputs asserted. Gated to PAIRED samples. Upstream does not pin fastp; resolved from bioconda on 2026-08-15. Threads 8 (upstream `fastp_threads` baked into `[rules.resources]`). |
 | data_clean_single | `data_clean_single` | fastp 1.3.6 | Ported single-end branch: same fastp flags minus `-I/-O` (`-i 00_raw_data/{sample}.fq -o 01_clean_data/{sample}.fq`), strict shell with stale/partial cleanup and portable log redirection, threads 8; gated to SINGLE samples. |
 | align_and_count | `align_and_count` | star 2.7.11b | Command byte-identical (flags, `--outFileNamePrefix`, `--limitBAMsortRAM $((10000 * 1000000))`, `--quantMode GeneCounts`, `--outTmpKeep None`, `mv …_Log.final.out` to log), wrapped in strict shell with stale/partial output cleanup and non-empty assertions. Threads 20 (upstream `star_threads` baked in); gated to PAIRED samples. The attempt-based memory escalation lambda (`10000` first attempt, `60000*(attempt-1)` after) is not expressible — the port pins the first-attempt value (`resources.memory = "10G"`). star bumped 2.7.1a → 2.7.11b: the 2019-era binary stalls on modern hosts (live: 20h spin, zero progress). |
@@ -214,13 +216,16 @@ bash test/run.sh
 
 `test/run.sh` runs validate/lint/dry-run for both entry points and the
 executed runtime suite (`test/test_*.py`). The suite exercises the metadata
-scripts, rule shells under `/bin/sh`, failure injection and rerun paths, the
-paired/single branches of both workflows, the ENCODE path, mail delivery
-via a fake SMTP boundary, DGE cleanup ordering, and dump concurrency
-(`max <= 2` across two rule instances), using minimal deterministic fixtures
-and boundary stubs; engine integration runs when `oxo-flow` is available.
-CI installs the same pandas pin and runs the whole suite with the latest
-engine release.
+scripts, rule shells under `/bin/sh` and `/bin/dash`, failure injection and
+rerun paths, the paired/single branches of both workflows, the ENCODE path,
+mail delivery via a fake SMTP boundary, DGE cleanup ordering, and dump
+concurrency (`max <= 2` across two rule instances), using minimal
+deterministic fixtures and boundary stubs. Recovery tests include an
+env-realistic harness (each merge rule runs with a PATH built from its
+declared conda env spec: `download` has `fasterq-dump`, `count` does not)
+and concurrent paired R1/R2 recovery through the sample lock. Engine
+integration runs when `oxo-flow` is available. CI installs the same pandas
+pin and runs the whole suite with the latest engine release.
 
 ## License
 

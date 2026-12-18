@@ -152,7 +152,7 @@ def replace_group_samples(text: str, group: str, samples: list) -> str:
 
 
 def strip_conda_envs(text: str) -> str:
-    return re.sub(r"(?m)^environment\s*=\s*\{[^\n]*\}\s*\n", "", text)
+    return re.sub(r"(?m)^environment\s*=\s*\{[^\n]*\}[^\n]*\n", "", text)
 
 
 def inject_rule_envvars(text: str, envvars: dict | None) -> str:

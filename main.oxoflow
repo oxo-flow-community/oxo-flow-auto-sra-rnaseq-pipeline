@@ -202,7 +202,11 @@ output = ["00_raw_data/{sample}_R1.fq"]
 temp_output = ["00_raw_data/{sample}_R1.fq"]
 when = "wildcard.paired == 'PAIRED'"
 script = "scripts/merge_reads.py --metadata {config.metadata} --separator {config.srr_separator} --sample {sample} --read 1 --output {output[0]}"
-environment = { conda = "envs/count.yaml" }
+# Recovery may invoke fasterq-dump when a dump marker exists with missing
+# FASTQs, so merge rules use the download env (python/pandas + sra-tools),
+# not count; recovery is serialized sample-wide and keeps the marker until
+# all mates complete.
+environment = { conda = "envs/download.yaml" }
 # The fastqs are discovered INSIDE the script via the metadata (no
 # static input edge to sra_dump) — without this the merge schedules as
 # soon as get_sra lands, holds limit_merge while polling 90 min, and
@@ -223,7 +227,8 @@ output = ["00_raw_data/{sample}_R2.fq"]
 temp_output = ["00_raw_data/{sample}_R2.fq"]
 when = "wildcard.paired == 'PAIRED'"
 script = "scripts/merge_reads.py --metadata {config.metadata} --separator {config.srr_separator} --sample {sample} --read 2 --output {output[0]}"
-environment = { conda = "envs/count.yaml" }
+# fasterq-dump recovery needs sra-tools; see merge_R1_data.
+environment = { conda = "envs/download.yaml" }
 depends_on = ["get_sra", "sra_dump"]
 priority = 20
 
@@ -238,7 +243,8 @@ output = ["00_raw_data/{sample}.fq"]
 temp_output = ["00_raw_data/{sample}.fq"]
 when = "wildcard.paired == 'SINGLE'"
 script = "scripts/merge_reads.py --metadata {config.metadata} --separator {config.srr_separator} --sample {sample} --read 0 --output {output[0]}"
-environment = { conda = "envs/count.yaml" }
+# fasterq-dump recovery needs sra-tools; see merge_R1_data.
+environment = { conda = "envs/download.yaml" }
 # Same producer->consumer ordering as the paired merges: the single-end
 # dump FASTQs (sra/{srr}.fastq) are discovered inside the script and
 # deleted once consumed.
@@ -338,12 +344,12 @@ shell = """
 set -eu
 mkdir -p log 02_read_align benchmark/STAR
 rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out"
-rm -rf -- "02_read_align/{sample}_STARtmp"
+rm -rf -- "02_read_align/{sample}__STARtmp"
 on_exit() {
     rc=$?
     if [ "$rc" -ne 0 ]; then
         rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out" || :
-        rm -rf -- "02_read_align/{sample}_STARtmp" || :
+        rm -rf -- "02_read_align/{sample}__STARtmp" || :
     fi
     exit "$rc"
 }
@@ -393,12 +399,12 @@ shell = """
 set -eu
 mkdir -p log 02_read_align benchmark/STAR
 rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out"
-rm -rf -- "02_read_align/{sample}_STARtmp"
+rm -rf -- "02_read_align/{sample}__STARtmp"
 on_exit() {
     rc=$?
     if [ "$rc" -ne 0 ]; then
         rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out" || :
-        rm -rf -- "02_read_align/{sample}_STARtmp" || :
+        rm -rf -- "02_read_align/{sample}__STARtmp" || :
     fi
     exit "$rc"
 }

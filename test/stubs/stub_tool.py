@@ -10,6 +10,7 @@ variables so every branch/failure path is deterministic without real data.
 import gzip
 import json
 import os
+import shutil
 import stat
 import sys
 import time
@@ -54,30 +55,46 @@ def sleep_env(name, default=0.0):
 
 
 def tool_fasterq_dump():
-    # argv: fasterq-dump sra/<SRR>/<SRR>.sra -O sra
+    # argv: fasterq-dump sra/<SRR>/<SRR>.sra -O <outdir>
     start = time.time()
     args = sys.argv[1:]
     archive = next((a for a in args if a.endswith(".sra")), "")
     srr = os.path.basename(archive)[:-4] if archive else "UNKNOWN"
+    outdir = "sra"
+    if "-O" in args and args.index("-O") + 1 < len(args):
+        outdir = args[args.index("-O") + 1]
     fail = srr in env_list("STUB_FASTERQ_FAIL_SRRS")
     empty = srr in env_list("STUB_FASTERQ_EMPTY_SRRS")
     paired = srr in env_list("STUB_PAIRED_SRRS")
     sleep_env("STUB_FASTERQ_SLEEP", 0.05)
     if fail:
-        record("fasterq-dump", {"srr": srr, "start": start, "end": time.time(), "failed": True})
+        record("fasterq-dump", {"srr": srr, "outdir": outdir, "start": start, "end": time.time(), "failed": True})
         sys.exit(7)
     if empty:
-        record("fasterq-dump", {"srr": srr, "start": start, "end": time.time(), "empty": True})
+        record("fasterq-dump", {"srr": srr, "outdir": outdir, "start": start, "end": time.time(), "empty": True})
         return
-    os.makedirs("sra", exist_ok=True)
+    os.makedirs(outdir, exist_ok=True)
+    try:
+        partial_sleep = float(os.environ.get("STUB_FASTERQ_PARTIAL_SLEEP", "0"))
+    except ValueError:
+        partial_sleep = 0.0
+
+    def write_fastq(path, full_content):
+        if partial_sleep > 0:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("@partial\n")
+            time.sleep(partial_sleep)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(full_content)
+
     if paired:
         for side in ("1", "2"):
-            with open(f"sra/{srr}_{side}.fastq", "w", encoding="utf-8") as fh:
-                fh.write(f"@{srr}_{side}\nACGTACGT\n+\nIIIIIIII\n")
+            path = os.path.join(outdir, f"{srr}_{side}.fastq")
+            write_fastq(path, f"@{srr}_{side}\nACGTACGT\n+\nIIIIIIII\n")
     else:
-        with open(f"sra/{srr}.fastq", "w", encoding="utf-8") as fh:
-            fh.write(f"@{srr}\nACGTACGT\n+\nIIIIIIII\n")
-    record("fasterq-dump", {"srr": srr, "start": start, "end": time.time(), "paired": paired})
+        path = os.path.join(outdir, f"{srr}.fastq")
+        write_fastq(path, f"@{srr}\nACGTACGT\n+\nIIIIIIII\n")
+    record("fasterq-dump", {"srr": srr, "outdir": outdir, "start": start, "end": time.time(), "paired": paired})
 
 
 def _fastp_sample(output):
@@ -188,6 +205,10 @@ def tool_star():
     if missing:
         record("STAR", {"sample": sample, "opts": opts, "start": start, "end": time.time(), "missing": missing})
         sys.exit(4)
+    tmpdir = prefix + "_STARtmp"
+    os.makedirs(tmpdir, exist_ok=True)
+    with open(os.path.join(tmpdir, "tmp"), "w", encoding="utf-8") as fh:
+        fh.write("STARtmp\n")
     if fail:
         with open(prefix + "Aligned.sortedByCoord.out.bam", "w", encoding="utf-8") as fh:
             fh.write("partial")
@@ -210,6 +231,7 @@ def tool_star():
             fh.write(f"{name}\t{a}\t{b}\t{c}\n")
     with open(prefix + "Log.final.out", "w", encoding="utf-8") as fh:
         fh.write(f"stub STAR {sample} finished\n")
+    shutil.rmtree(tmpdir, ignore_errors=True)
     record("STAR", {"sample": sample, "opts": opts, "start": start, "end": time.time()})
 
 
