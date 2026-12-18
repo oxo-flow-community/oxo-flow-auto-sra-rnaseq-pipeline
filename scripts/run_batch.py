@@ -32,6 +32,7 @@ import argparse
 import glob
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -43,12 +44,50 @@ from notify import bark_notification, feishu_notification
 
 # Upstream run.py check_config — the mail/bark/feishu keys must be set when
 # their switch is on. The port reads them from the workflow's [config].
+# SMTP credentials are never accepted in the workflow file: mail requires a
+# host-side 0600 file (sender_password_file). oxo-flow strips host environment
+# variables from rule processes, so an exported environment variable is not a
+# reliable credential channel on the engine path.
 def check_config(config):
     if config.get("mail"):
-        for key in ("sender", "sender_password", "mail_to"):
+        for key in ("sender", "mail_to"):
             if not config.get(key):
                 print(f"{key} should not be empty", file=sys.stderr)
                 return False
+        if config.get("sender_password"):
+            print(
+                "sender_password in the workflow file is not supported; use "
+                "sender_password_file (chmod 0600)",
+                file=sys.stderr,
+            )
+            return False
+        password_file = config.get("sender_password_file") or ""
+        if not password_file:
+            print(
+                "sender_password_file is required when mail is enabled",
+                file=sys.stderr,
+            )
+            return False
+        try:
+            st = os.stat(password_file)
+        except OSError as exc:
+            print(
+                f"sender_password_file is not readable: {exc.strerror or exc}",
+                file=sys.stderr,
+            )
+            return False
+        if not stat.S_ISREG(st.st_mode):
+            print("sender_password_file must be a regular file", file=sys.stderr)
+            return False
+        if st.st_mode & 0o077:
+            print(
+                "sender_password_file must not be group/world accessible (chmod 0600)",
+                file=sys.stderr,
+            )
+            return False
+        if st.st_size == 0:
+            print("sender_password_file is empty", file=sys.stderr)
+            return False
     if config.get("bark") and not config.get("bark_api"):
         print("bark_api should not be empty", file=sys.stderr)
         return False
