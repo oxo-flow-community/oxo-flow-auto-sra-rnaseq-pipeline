@@ -44,4 +44,8 @@ echo "==> slurm profile resolves"
 "$OXO" dry-run main.oxoflow --profile slurm > /tmp/oxo-dryrun-$$.txt 2>&1
 grep -q "Applied config values from profile 'slurm'" /tmp/oxo-dryrun-$$.txt
 
+echo "==> executed runtime suite (scripts, shells, failure injection, rerun, engine integration)"
+PYTHON=${PYTHON:-python3}
+OXO="$OXO" "$PYTHON" -m unittest discover -s test -p 'test_*.py' -v
+
 echo "PASS"

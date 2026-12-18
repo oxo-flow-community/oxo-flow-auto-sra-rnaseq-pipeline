@@ -7,9 +7,16 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install runtime test dependency
+        run: python -m pip install 'pandas==3.0.5'
 
       - name: Install oxo-flow (latest release tarball)
         run: |
@@ -19,5 +26,5 @@ jobs:
           sudo mv oxo-flow /usr/local/bin/
           oxo-flow --version
 
-      - name: Validate, lint, dry-run
-        run: bash ./test/run.sh
+      - name: Validate, lint, dry-run, and execute runtime suite
+        run: PYTHON=python bash ./test/run.sh

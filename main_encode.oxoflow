@@ -48,9 +48,11 @@
 #   first-attempt value 10000 (--limitBAMsortRAM 10000000000, resources
 #   memory "10G").
 # - Snakemake workflow-level onsuccess (rmtree 02_read_align + email) is
-#   carried by the final rule DGE_analysis shell: after Rscript succeeds it
-#   removes 02_read_align and sends the optional success email (mail=false
-#   default; notification failure never fails the rule). This replaces an
+#   carried by the final rule DGE_analysis shell: it depends_on every
+#   bamtobw/build_bam_index instance, then after Rscript succeeds removes
+#   02_read_align and, when mail=true, sends the success email using a
+#   host-side 0600 sender_password_file (never config/argv). SMTP failures
+#   are best-effort; credential config errors fail closed. This replaces an
 #   on_success lifecycle hook, which engine 0.36 rejects on the Slurm
 #   cluster path (Traitome/oxo-flow#1599).
 # - Snakemake workflow-level onerror email: the engine 0.36 Slurm cluster
@@ -72,6 +74,9 @@ author = "oxo-flow-community"
 # STAR index dir and GTF (upstream keys index / GTF).
 index = "/data/reference/genome/GRCh38/STAR"
 GTF = "/data/reference/genome/GRCh38/Homo_sapiens.GRCh38.95.sort.gtf"
+# bamCoverage --effectiveGenomeSize (deeptools). 2913022398 is the
+# upstream hardcoded human GRCh38 value; override for non-human references.
+effective_genome_size = "2913022398"
 # ENCODE metadata TSV (upstream key metadata). Columns:
 #   Experiment_name  sample  celline  gene  group  R1_file_accession
 #   R2_file_accession  runtype  Experiment_group  DatasetName
@@ -84,9 +89,11 @@ db_id = "ENCODE_example"
 # Email notification (upstream onsuccess + onerror). Keep off unless SMTP
 # is configured — the DGE_analysis success shell reuses these keys
 # (failure email hook unavailable on the cluster path, see top comment).
+# The SMTP password is never stored in this workflow file or passed on the
+# command line: point sender_password_file at a host-side 0600 file.
 mail = false
 sender = ""
-sender_password = ""
+sender_password_file = ""
 mail_to = ""
 
 [defaults]
@@ -175,18 +182,33 @@ environment = { conda = "envs/align.yaml" }
 priority = 40
 
 shell = """
-mkdir -p log benchmark/STAR
+set -eu
+mkdir -p log 02_read_align benchmark/STAR
+rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out"
+rm -rf -- "02_read_align/{sample}__STARtmp"
+on_exit() {
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out" || :
+        rm -rf -- "02_read_align/{sample}__STARtmp" || :
+    fi
+    exit "$rc"
+}
+trap on_exit EXIT
 STAR \
-	--genomeDir {config.index} \
+	--genomeDir "{config.index}" \
 	--runThreadN {threads} \
-	--readFilesIn {input[0]} {input[1]} \
-	--outFileNamePrefix 02_read_align/{sample}_ \
+	--readFilesIn "{input[0]}" "{input[1]}" \
+	--outFileNamePrefix "02_read_align/{sample}_" \
 	--outSAMtype BAM SortedByCoordinate \
 	--outBAMsortingThreadN 10 \
     --limitBAMsortRAM $(({params.mem_mb} * 1000000)) \
-	--quantMode GeneCounts --sjdbGTFfile {config.GTF} \
-	--outTmpKeep None && \
-	mv 02_read_align/{sample}_Log.final.out log/{sample}_Log.final.out
+	--quantMode GeneCounts --sjdbGTFfile "{config.GTF}" \
+	--outTmpKeep None
+mv "02_read_align/{sample}_Log.final.out" "log/{sample}_Log.final.out"
+test -s "{output[0]}"
+test -s "{output[1]}"
+test -s "log/{sample}_Log.final.out"
 """
 
 [rules.resources]
@@ -211,18 +233,33 @@ environment = { conda = "envs/align.yaml" }
 priority = 40
 
 shell = """
-mkdir -p log benchmark/STAR
+set -eu
+mkdir -p log 02_read_align benchmark/STAR
+rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out"
+rm -rf -- "02_read_align/{sample}__STARtmp"
+on_exit() {
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rm -f -- "{output[0]}" "{output[1]}" "log/{sample}_Log.final.out" || :
+        rm -rf -- "02_read_align/{sample}__STARtmp" || :
+    fi
+    exit "$rc"
+}
+trap on_exit EXIT
 STAR \
-	--genomeDir {config.index} \
+	--genomeDir "{config.index}" \
 	--runThreadN {threads} \
-	--readFilesIn {input[0]} \
-	--outFileNamePrefix 02_read_align/{sample}_ \
+	--readFilesIn "{input[0]}" \
+	--outFileNamePrefix "02_read_align/{sample}_" \
 	--outSAMtype BAM SortedByCoordinate \
 	--outBAMsortingThreadN 10 \
     --limitBAMsortRAM $(({params.mem_mb} * 1000000)) \
-	--quantMode GeneCounts --sjdbGTFfile {config.GTF} \
-	--outTmpKeep None && \
-	mv 02_read_align/{sample}_Log.final.out log/{sample}_Log.final.out
+	--quantMode GeneCounts --sjdbGTFfile "{config.GTF}" \
+	--outTmpKeep None
+mv "02_read_align/{sample}_Log.final.out" "log/{sample}_Log.final.out"
+test -s "{output[0]}"
+test -s "{output[1]}"
+test -s "log/{sample}_Log.final.out"
 """
 
 [rules.resources]
@@ -243,7 +280,20 @@ temp_output = ["02_read_align/{sample}_Aligned.sortedByCoord.out.bam.bai"]
 environment = { conda = "envs/align.yaml" }
 priority = 40
 
-shell = "samtools index -@ {threads} {input[0]}"
+shell = """
+set -eu
+rm -f -- "{output[0]}"
+on_exit() {
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rm -f -- "{output[0]}" || :
+    fi
+    exit "$rc"
+}
+trap on_exit EXIT
+samtools index -@ {threads} "{input[0]}"
+test -s "{output[0]}"
+"""
 
 [rules.resources]
 threads = 4
@@ -257,11 +307,23 @@ environment = { conda = "envs/align.yaml" }
 priority = 45
 
 shell = """
+set -eu
+mkdir -p 04_bigwig
+rm -f -- "{output[0]}"
+on_exit() {
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rm -f -- "{output[0]}" || :
+    fi
+    exit "$rc"
+}
+trap on_exit EXIT
 bamCoverage -p {threads} \
 	--binSize {params.bs} \
-	--effectiveGenomeSize {params.gs} \
+	--effectiveGenomeSize {config.effective_genome_size} \
 	--normalizeUsing {params.norm} \
-	-b {input[0]} -o {output[0]}
+	-b "{input[0]}" -o "{output[0]}"
+test -s "{output[0]}"
 """
 
 [rules.resources]
@@ -269,7 +331,6 @@ threads = 10
 
 [rules.params]
 bs = "50"
-gs = "2913022398"
 norm = "BPM"
 
 # ---------------------------------------------------------------------------
@@ -294,17 +355,30 @@ description = "DESeq2 differential analysis with ashr shrinkage (upstream DGE_an
 input = ["03_merged_counts/{config.db_id}.tsv", "{config.metadata}"]
 output = ["05_DGE_analysis/{config.db_id}.Rds"]
 environment = { conda = "envs/deseq2.yaml" }
+# Cleanup deletes 02_read_align, which holds the BAMs read by bamtobw and
+# build_bam_index. Wait for every BAM consumer instance before the terminal
+# cleanup so a parallel run cannot lose declared 04_bigwig outputs.
+depends_on = ["bamtobw", "build_bam_index"]
 priority = 35
 
 shell = """
-set -e
-Rscript scripts/DESeq2_diff_encode.R "{input[0]}" "{input[1]}" "{output[0]}"
+set -eu
+rm -f -- "{output[0]}"
+if ! Rscript scripts/DESeq2_diff_encode.R "{input[0]}" "{input[1]}" "{output[0]}"; then
+    rm -f -- "{output[0]}" || :
+    exit 1
+fi
 if [ -d 02_read_align ]; then
-    find 02_read_align -depth -delete || true
+    rm -rf -- 02_read_align
 fi
 if [ "{config.mail}" = "true" ]; then
-    python scripts/send_mail.py "snakemake run successful" "snakemake run successful
+    python scripts/send_mail.py \\
+        --subject "snakemake run successful" \\
+        --content "snakemake run successful
 Following jobs fininished:
- {config.db_id}.Rds" {config.sender} {config.sender_password} {config.mail_to} || true
+ {config.db_id}.Rds" \\
+        --sender "{config.sender}" \\
+        --to "{config.mail_to}" \\
+        --password-file "{config.sender_password_file}"
 fi
 """
