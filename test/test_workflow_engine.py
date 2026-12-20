@@ -1,3 +1,4 @@
+import csv
 import gzip
 import json
 import os
@@ -85,6 +86,119 @@ class EngineStaticGuardTests(unittest.TestCase):
         self.assertEqual(set(df["sample"]), {"ENCsample001", "ENCsample002", "ENCsample003"})
         self.assertTrue(df["R1_file_accession"].notna().all())
         self.assertTrue((df.loc[df["runtype"] == "paired-ended", "R2_file_accession"].str.len() > 0).all())
+
+    def test_default_config_metadata_db_id_and_sample_groups_consistent(self):
+        # Shipped defaults must be runnable without editing: db_id equals the
+        # metadata file stem (combine_count's contract), and [[sample_groups]]
+        # matches the metadata sample column and its routing column.
+        route_column = {"main.oxoflow": "paired", "main_encode.oxoflow": "runtype"}
+        sample_column = {"main.oxoflow": "GSM", "main_encode.oxoflow": "sample"}
+
+        def defaults_consistent(name, wf):
+            config = wf["config"]
+            meta_rel = config["metadata"]
+            expected_db = os.path.basename(meta_rel)
+            if expected_db.endswith(".txt"):
+                expected_db = expected_db[: -len(".txt")]
+            if config["db_id"] != expected_db:
+                return False
+            meta_path = support.ROOT / meta_rel
+            if not meta_path.is_file():
+                return False
+            with open(meta_path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh, delimiter="\t"))
+            if not rows:
+                return False
+            samples_in_meta = [row[sample_column[name]].strip() for row in rows]
+            if len(samples_in_meta) != len(set(samples_in_meta)):
+                return False
+            grouped = {}
+            for group in wf["sample_groups"]:
+                for sample in group["samples"]:
+                    if sample in grouped:
+                        return False
+                    grouped[sample] = group
+            if set(grouped) != set(samples_in_meta):
+                return False
+            for row in rows:
+                group = grouped[row[sample_column[name]].strip()]
+                route_value = row[route_column[name]].strip()
+                if group.get("metadata", {}).get(route_column[name]) != route_value:
+                    return False
+            return True
+
+        for name in ("main.oxoflow", "main_encode.oxoflow"):
+            wf = support.load_toml(name)
+            self.assertTrue(defaults_consistent(name, wf),
+                            f"{name}: shipped metadata/db_id/sample_groups defaults are inconsistent")
+        # Mutation self-test: the historical stale db_id must fail the guard.
+        main_wf = support.load_toml("main.oxoflow")
+        stale = json.loads(json.dumps(main_wf))
+        stale["config"]["db_id"] = "D21122"
+        self.assertFalse(defaults_consistent("main.oxoflow", stale))
+        drifted = json.loads(json.dumps(main_wf))
+        drifted["sample_groups"][0]["samples"].pop()
+        self.assertFalse(defaults_consistent("main.oxoflow", drifted))
+
+    def test_align_concurrency_config_and_docs_consistent(self):
+        def align_config_ok(wf):
+            if wf.get("resource_groups", {}).get("limit_align", {}).get("max") != 2:
+                return False
+            for rule_name in ("align_and_count", "align_and_count_single"):
+                rule = next((r for r in wf["rules"] if r["name"] == rule_name), None)
+                if rule is None:
+                    return False
+                if rule.get("resources", {}).get("groups", {}).get("limit_align") != 1:
+                    return False
+            return True
+
+        for name in ("main.oxoflow", "main_encode.oxoflow"):
+            wf = support.load_toml(name)
+            self.assertTrue(align_config_ok(wf), f"{name}: limit_align max=2 with 1 unit per align rule")
+            text = (support.ROOT / name).read_text(encoding="utf-8")
+            self.assertNotIn("ONE align at a time", text)
+            self.assertNotIn("Serialized,", text)
+        main_text = (support.ROOT / "main.oxoflow").read_text(encoding="utf-8")
+        self.assertIn("At most 2 concurrent STARs", main_text)
+
+        # Mutation self-tests: a serialized cap or an overclaiming rule fails.
+        main_wf = support.load_toml("main.oxoflow")
+        serialized = json.loads(json.dumps(main_wf))
+        serialized["resource_groups"]["limit_align"]["max"] = 1
+        self.assertFalse(align_config_ok(serialized))
+        overclaim = json.loads(json.dumps(main_wf))
+        align = next(r for r in overclaim["rules"] if r["name"] == "align_and_count")
+        align["resources"]["groups"]["limit_align"] = 2
+        self.assertFalse(align_config_ok(overclaim))
+
+    def test_srr_separator_quoted_in_all_script_invocations(self):
+        quoted_token = "'{config.srr_separator}'"
+
+        def occurrences(wf):
+            total = 0
+            for rule in wf["rules"]:
+                script = rule.get("script", "")
+                total += script.count("{config.srr_separator}")
+            return total
+
+        def all_quoted(wf):
+            for rule in wf["rules"]:
+                script = rule.get("script", "")
+                if "{config.srr_separator}" in script.replace(quoted_token, ""):
+                    return False
+            return True
+
+        expected = {"main.oxoflow": 5, "main_encode.oxoflow": 0}
+        for name, count in expected.items():
+            wf = support.load_toml(name)
+            self.assertEqual(occurrences(wf), count, name)
+            self.assertTrue(all_quoted(wf), f"{name}: unquoted {{config.srr_separator}}")
+        # Mutation self-test: reverting the quoting must fail the guard.
+        main_wf = support.load_toml("main.oxoflow")
+        mutated = json.loads(json.dumps(main_wf))
+        rule = next(r for r in mutated["rules"] if quoted_token in r.get("script", ""))
+        rule["script"] = rule["script"].replace(quoted_token, "{config.srr_separator}")
+        self.assertFalse(all_quoted(mutated))
 
 
 class EnginePlanTests(unittest.TestCase):
@@ -305,6 +419,200 @@ class EngineRunTests(unittest.TestCase):
         for sample in ("PAIRED1", "PAIRED2", "SINGLE1"):
             self.assertTrue((work / "04_bigwig" / f"{sample}.bw").is_file())
         self.assertFalse((work / "02_read_align").exists())
+
+    def _prepare_unmodified_workflow(self, tmp: Path, source_name: str, envvars: dict):
+        work = tmp / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(support.ROOT / "scripts", work / "scripts")
+        text = support.strip_conda_envs((support.ROOT / source_name).read_text(encoding="utf-8"))
+        text = support.inject_rule_envvars(text, envvars)
+        (work / source_name).write_text(text, encoding="utf-8")
+        return work
+
+    def test_main_shipped_default_config_engine_run_through_combine_count(self):
+        tmp = self.tmp / "defaults"
+        tmp.mkdir()
+        wf_cfg = support.load_toml("main.oxoflow")["config"]
+        meta_rel = wf_cfg["metadata"]
+        db_id = wf_cfg["db_id"]
+        fixture = support.ROOT / meta_rel
+        with open(fixture, newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh, delimiter="\t"))
+        gsms = [row["GSM"].strip() for row in rows]
+        srrs = [row["SRR"].strip() for row in rows]
+        self.assertTrue(gsms and srrs)
+        staged = tmp / "staged_sra"
+        for srr in srrs:
+            path = staged / srr / f"{srr}.sra"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"SRA:{srr}\n")
+        index = tmp / "star_index"
+        index.mkdir()
+        gtf = tmp / "genes.gtf"
+        gtf.write_text("")
+        extra = {
+            "STUB_PAIRED_SRRS": ",".join(srrs),
+            "STUB_FASTERQ_SLEEP": "0.02",
+            "STUB_FASTP_SLEEP": "0.02",
+            "STUB_STAR_SLEEP": "0.02",
+            "STUB_SAMTOOLS_SLEEP": "0.01",
+            "STUB_BAMTOBW_SLEEP": "0.02",
+            "STUB_RSCRIPT_SLEEP": "0.01",
+        }
+        env = support.make_env(tmp, extra=extra)
+        work = self._prepare_unmodified_workflow(tmp, "main.oxoflow", engine_envvars(env))
+        meta_path = work / meta_rel
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(fixture, meta_path)
+        # Leave [config] metadata and db_id at their shipped defaults; only
+        # host-specific reference paths are overridden.
+        args = {
+            "sra_data_path": str(staged),
+            "index": str(index),
+            "GTF": str(gtf),
+            "effective_genome_size": "7654321",
+        }
+        res = self.run_engine(work, "main.oxoflow", args, env)
+        self.assertEqual(res.returncode, 0, res.stdout[-4000:] + "\n" + res.stderr[-4000:])
+        counts = work / "03_merged_counts" / f"{db_id}.tsv"
+        self.assertTrue(counts.is_file(), f"shipped default combine_count output missing: {counts}")
+        header, body = parse_tsv(counts)
+        self.assertEqual(header[0], "0")
+        self.assertEqual(set(header[1:]), set(gsms))
+        values = {row[0]: dict(zip(header[1:], map(int, row[1:]))) for row in body}
+        for gene, expected in (("ENSG000001", 10), ("ENSG000002", 20), ("ENSG000003", 30)):
+            self.assertEqual(
+                {sample: values[gene][sample] for sample in gsms},
+                {sample: expected for sample in gsms},
+                gene,
+            )
+        rds = work / "05_DGE_analysis" / f"{db_id}.Rds"
+        self.assertTrue(rds.is_file() and rds.stat().st_size > 0)
+        self.assertTrue(rds.read_text().startswith("RDS:scripts/DESeq2_diff.R:"))
+        self.assertFalse((work / "02_read_align").exists())
+
+    def test_main_align_limit_align_two_enforced(self):
+        tmp = self.tmp / "aligncap"
+        tmp.mkdir()
+        header = ["Dataset", "GSE", "GSM", "gene", "method", "celline", "group",
+                  "group_name", "type", "platform", "SRR", "paired"]
+        rows = []
+        srrs = []
+        for i in range(3):
+            srr = f"SRR910000{i + 1}"
+            srrs.append(srr)
+            rows.append(["D", "GSE1", f"S{i + 1}", "G", "ko", "C",
+                         "treat" if i < 2 else "control", "n", "SRA", "P",
+                         srr, "PAIRED"])
+        text = "\t".join(header) + "\n" + "".join("\t".join(r) + "\n" for r in rows)
+        staged = tmp / "staged_sra"
+        for srr in srrs:
+            path = staged / srr / f"{srr}.sra"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"SRA:{srr}\n")
+        index = tmp / "star_index"
+        index.mkdir()
+        gtf = tmp / "genes.gtf"
+        gtf.write_text("")
+        extra = {
+            "STUB_PAIRED_SRRS": ",".join(srrs),
+            "STUB_FASTERQ_SLEEP": "0.02",
+            "STUB_FASTP_SLEEP": "0.02",
+            "STUB_STAR_SLEEP": "2.5",
+            "STUB_SAMTOOLS_SLEEP": "0.01",
+            "STUB_BAMTOBW_SLEEP": "0.02",
+            "STUB_RSCRIPT_SLEEP": "0.01",
+        }
+        env = support.make_env(tmp, extra=extra)
+        work, wf, meta = support.prepare_engine_workdir(
+            tmp, "main.oxoflow", {"cohort": ["S1", "S2", "S3"]},
+            "ALIGNCAP.txt", text, envvars=engine_envvars(env),
+        )
+        args = {
+            "metadata": str(meta),
+            "db_id": "ALIGNCAP",
+            "sra_data_path": str(staged),
+            "index": str(index),
+            "GTF": str(gtf),
+            "effective_genome_size": "7654321",
+        }
+        res = self.run_engine(work, wf, args, env)
+        self.assertEqual(res.returncode, 0, res.stdout[-4000:] + "\n" + res.stderr[-4000:])
+        star = support.load_records(tmp / "stub_state", "STAR")
+        self.assertEqual(len(star), 3)
+        # limit_align max=2 and one unit per align rule permits two STARs at once.
+        self.assertEqual(support.max_overlap(star), 2)
+
+    def test_main_srr_separator_shell_metachar_executed(self):
+        header = ["Dataset", "GSE", "GSM", "gene", "method", "celline", "group",
+                  "group_name", "type", "platform", "SRR", "paired"]
+        paired_srrs = ["SRR9200001", "SRR9200002"]
+        single_srrs = ["SRR9200003", "SRR9200004"]
+        all_srrs = paired_srrs + single_srrs
+        for sep_label, separator in (("semicolon", ";"), ("pipe", "|")):
+            with self.subTest(separator=separator):
+                tmp = self.tmp / f"sep-{sep_label}"
+                tmp.mkdir()
+                meta_text = "\t".join(header) + "\n" + "\n".join([
+                    "\t".join(["D", "GSE1", "S1", "G", "ko", "C", "treat", "n",
+                               "SRA", "P", separator.join(paired_srrs), "PAIRED"]),
+                    "\t".join(["D", "GSE1", "S2", "G", "ko", "C", "control", "n",
+                               "SRA", "P", separator.join(single_srrs), "SINGLE"]),
+                ]) + "\n"
+                staged = tmp / "staged_sra"
+                for srr in all_srrs:
+                    path = staged / srr / f"{srr}.sra"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(f"SRA:{srr}\n")
+                index = tmp / "star_index"
+                index.mkdir()
+                gtf = tmp / "genes.gtf"
+                gtf.write_text("")
+                extra = {
+                    "STUB_PAIRED_SRRS": ",".join(paired_srrs),
+                    "STUB_FASTERQ_SLEEP": "0.01",
+                    "STUB_FASTP_SLEEP": "0.01",
+                    "STUB_STAR_SLEEP": "0.01",
+                    "STUB_SAMTOOLS_SLEEP": "0.01",
+                    "STUB_BAMTOBW_SLEEP": "0.01",
+                    "STUB_RSCRIPT_SLEEP": "0.01",
+                }
+                env = support.make_env(tmp, extra=extra)
+                work, wf, meta = support.prepare_engine_workdir(
+                    tmp, "main.oxoflow", {"cohort": ["S1"], "single": ["S2"]},
+                    "SEP.txt", meta_text, envvars=engine_envvars(env),
+                )
+                wf_path = work / wf
+                wf_text = wf_path.read_text(encoding="utf-8")
+                self.assertEqual(wf_text.count('srr_separator = ","'), 1)
+                wf_text = wf_text.replace(
+                    'srr_separator = ","', f'srr_separator = "{separator}"', 1,
+                )
+                wf_path.write_text(wf_text, encoding="utf-8")
+                args = {
+                    "metadata": str(meta),
+                    "db_id": "SEP",
+                    "sra_data_path": str(staged),
+                    "index": str(index),
+                    "GTF": str(gtf),
+                    "effective_genome_size": "7654321",
+                }
+                res = self.run_engine(work, wf, args, env)
+                self.assertEqual(res.returncode, 0, res.stdout[-4000:] + "\n" + res.stderr[-4000:])
+                counts = work / "03_merged_counts" / "SEP.tsv"
+                self.assertTrue(counts.is_file())
+                header_row, rows = parse_tsv(counts)
+                self.assertEqual(set(header_row[1:]), {"S1", "S2"})
+                values = {
+                    row[0]: dict(zip(header_row[1:], map(int, row[1:])))
+                    for row in rows
+                }
+                for sample in ("S1", "S2"):
+                    self.assertEqual(values["ENSG000001"][sample], 10)
+                    self.assertEqual(values["ENSG000002"][sample], 20)
+                    self.assertEqual(values["ENSG000003"][sample], 30)
+                fq = support.load_records(tmp / "stub_state", "fasterq-dump")
+                self.assertEqual(sorted(rec["srr"] for rec in fq), all_srrs)
 
     def setup_encode(self):
         tmp = self.tmp / "encode"

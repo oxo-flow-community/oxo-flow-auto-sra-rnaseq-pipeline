@@ -42,7 +42,8 @@
 #   with the GSM column of {config.metadata} (see README "Usage").
 # - DB_ID: upstream computes it as basename(metadata).replace(".txt", "");
 #   the port takes it from [config] db_id (keep in sync with the metadata
-#   file name; combine_count fails fast on a mismatch).
+#   file name; combine_count fails fast on a mismatch; the shipped default
+#   is D21122_6sample for test/fixtures/metadata/D21122_6sample.txt).
 # - fastp_threads / star_threads config keys are baked into
 #   [rules.resources] threads (upstream defaults 8 / 20) — oxo-flow
 #   resource numbers are literals.
@@ -96,15 +97,20 @@ GTF = "/data/reference/genome/GRCh38/Homo_sapiens.GRCh38.95.sort.gtf"
 effective_genome_size = "2913022398"
 # Metadata TSV (upstream key metadata). Columns:
 #   Dataset GSE GSM gene method celline group group_name type platform SRR paired
-# The repo default points at the bundled example dataset (upstream doc/D21122.txt).
+# The repo default points at the bundled 6-sample subset of the upstream
+# example dataset (doc/D21122.txt); its GSM column matches [[sample_groups]].
 metadata = "test/fixtures/metadata/D21122_6sample.txt"
 # Directory holding pre-downloaded .sra files, layout <dir>/<SRR>/<SRR>.sra
 # (upstream key sra_data_path).
 sra_data_path = "sra"
 # Separator joining multiple SRR runs per sample in the metadata SRR column.
+# Interpolated single-quoted on every script command line so shell
+# metacharacters such as ';' and '|' reach argparse intact.
 srr_separator = ","
-# DB_ID — upstream: basename(metadata).replace(".txt", "").
-db_id = "D21122"
+# DB_ID — upstream: basename(metadata).replace(".txt", ""). Must equal the
+# metadata file stem (combine_count fails fast on a mismatch); D21122_6sample
+# matches the shipped default metadata above.
+db_id = "D21122_6sample"
 # Email notification (upstream onsuccess + onerror). Keep off unless SMTP
 # is configured — the DGE_analysis success shell reuses these keys
 # (failure email hook unavailable on the cluster path, see top comment).
@@ -134,8 +140,8 @@ threads = 1
 # branch rules with `when = "wildcard.paired == ..."` per-expansion
 # predicates. Every sample MUST be in exactly one of the two groups, and in
 # the group matching its metadata `paired` column — merge_reads.py fails
-# fast on a mismatch. The upstream example dataset (D21122) is all-PAIRED,
-# so the "single" group ships empty; add SINGLE samples there.
+# fast on a mismatch. The bundled example dataset (D21122_6sample) is
+# all-PAIRED, so the "single" group ships empty; add SINGLE samples there.
 [[sample_groups]]
 name = "cohort"
 samples = [
@@ -173,7 +179,7 @@ name = "get_sra"
 description = "Verify locally downloaded .sra files and symlink them into sra/<SRR>/<SRR>.sra (upstream get_sra run: block)"
 input = ["{config.metadata}"]
 output = []
-script = "scripts/get_sra.py --metadata {config.metadata} --sra-data-path {config.sra_data_path} --separator {config.srr_separator}"
+script = "scripts/get_sra.py --metadata {config.metadata} --sra-data-path {config.sra_data_path} --separator '{config.srr_separator}'"
 environment = { conda = "envs/count.yaml" }
 
 [[rules]]
@@ -181,7 +187,7 @@ name = "sra_dump"
 description = "Convert one sample's .sra archives to paired FASTQ with fasterq-dump (upstream data_conversion_pair; one rule per sample so the merge consumes and deletes the reads immediately — bundling all dumps in one rule made the whole uncompressed read set coexist on disk and tripped fasterq-dump's disk-limit check on small volumes)"
 input = ["{config.metadata}"]
 output = ["sra/{sample}.dumped"]
-script = "scripts/dump_sra.py --metadata {config.metadata} --separator {config.srr_separator} --sample {sample}"
+script = "scripts/dump_sra.py --metadata {config.metadata} --separator '{config.srr_separator}' --sample {sample}"
 environment = { conda = "envs/download.yaml" }
 depends_on = ["get_sra"]
 # fasterq-dump on a full sample takes ~15-30 min; the bound catches
@@ -201,7 +207,7 @@ input = ["{config.metadata}"]
 output = ["00_raw_data/{sample}_R1.fq"]
 temp_output = ["00_raw_data/{sample}_R1.fq"]
 when = "wildcard.paired == 'PAIRED'"
-script = "scripts/merge_reads.py --metadata {config.metadata} --separator {config.srr_separator} --sample {sample} --read 1 --output {output[0]}"
+script = "scripts/merge_reads.py --metadata {config.metadata} --separator '{config.srr_separator}' --sample {sample} --read 1 --output {output[0]}"
 # Recovery may invoke fasterq-dump when a dump marker exists with missing
 # FASTQs, so merge rules use the download env (python/pandas + sra-tools),
 # not count; recovery is serialized sample-wide and keeps the marker until
@@ -226,7 +232,7 @@ input = ["{config.metadata}"]
 output = ["00_raw_data/{sample}_R2.fq"]
 temp_output = ["00_raw_data/{sample}_R2.fq"]
 when = "wildcard.paired == 'PAIRED'"
-script = "scripts/merge_reads.py --metadata {config.metadata} --separator {config.srr_separator} --sample {sample} --read 2 --output {output[0]}"
+script = "scripts/merge_reads.py --metadata {config.metadata} --separator '{config.srr_separator}' --sample {sample} --read 2 --output {output[0]}"
 # fasterq-dump recovery needs sra-tools; see merge_R1_data.
 environment = { conda = "envs/download.yaml" }
 depends_on = ["get_sra", "sra_dump"]
@@ -242,7 +248,7 @@ input = ["{config.metadata}"]
 output = ["00_raw_data/{sample}.fq"]
 temp_output = ["00_raw_data/{sample}.fq"]
 when = "wildcard.paired == 'SINGLE'"
-script = "scripts/merge_reads.py --metadata {config.metadata} --separator {config.srr_separator} --sample {sample} --read 0 --output {output[0]}"
+script = "scripts/merge_reads.py --metadata {config.metadata} --separator '{config.srr_separator}' --sample {sample} --read 0 --output {output[0]}"
 # fasterq-dump recovery needs sra-tools; see merge_R1_data.
 environment = { conda = "envs/download.yaml" }
 # Same producer->consumer ordering as the paired merges: the single-end
@@ -373,10 +379,9 @@ test -s "log/{sample}_Log.final.out"
 [rules.resources]
 threads = 20  # upstream star_threads = 20
 memory = "10G"  # upstream resources.mem_mb first-attempt value (10000)
-# ONE align at a time: 3 concurrent STARs x 20 threads = 60/64 cores
-# on a shared box, and they thrash each other plus the NFS BAM sort
-# (live: the top CPU consumers with no forward progress). Serialized,
-# each STAR gets its full thread claim and the box stays responsive.
+# At most 2 concurrent STARs: each align rule claims 1 unit of the shared
+# limit_align group (max = 2 above); 2 x 20 threads = 40 threads fits a
+# shared 64-core box without oversubscribing the NFS BAM sort.
 groups = { limit_align = 1 }
 time_limit = "24h"
 
@@ -428,6 +433,9 @@ test -s "log/{sample}_Log.final.out"
 [rules.resources]
 threads = 20  # upstream star_threads = 20
 memory = "10G"  # upstream resources.mem_mb first-attempt value (10000)
+# At most 2 concurrent STARs: each align rule claims 1 unit of the shared
+# limit_align group (max = 2 above); 2 x 20 threads = 40 threads fits a
+# shared 64-core box without oversubscribing the NFS BAM sort.
 groups = { limit_align = 1 }
 time_limit = "24h"
 

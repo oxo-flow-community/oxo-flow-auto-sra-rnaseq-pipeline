@@ -63,10 +63,14 @@ git clone https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipelin
   (one row per sample) with the columns:
   `Dataset GSE GSM gene method celline group group_name type platform SRR paired`.
   Multiple SRR runs per sample are comma-joined in the `SRR` column
-  (separator configurable via `srr_separator`). The `group` column holds
-  the DESeq2 design groups (`treat` / `control`).
-- **Compute**: up to 20 threads / 10 GB per rule (`align_and_count`), 8
-  threads (`data_clean_pair`), 10 (`bamtobw`), 4 (`build_bam_index`).
+  (separator configurable via `srr_separator`; it is single-quoted on
+  script command lines so shell metacharacters such as `;` and `|` pass
+  through literally). The `group` column holds the DESeq2 design groups
+  (`treat` / `control`).
+- **Compute**: up to 20 threads / 10 GB per rule (`align_and_count`), at
+  most 2 concurrent STAR alignments (`limit_align = { max = 2 }`, 1 unit
+  per align rule), 8 threads (`data_clean_pair`), 10 (`bamtobw`), 4
+  (`build_bam_index`).
 - **Tools**: conda environments with pinned versions — see `envs/`
   (`align`, `preprocess`, `download`, `count`, `deseq2`). oxo-flow sets up
   each environment automatically on first run. `sra_dump` and the three
@@ -80,7 +84,9 @@ git clone https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipelin
 #    and your .sra files at <sra_data_path>/<SRR>/<SRR>.sra (default sra/<SRR>/<SRR>.sra)
 # 2. Edit main.oxoflow:
 #    - [[sample_groups]] samples  — keep in sync with the GSM column of your metadata
-#    - [config] db_id             — your metadata file name without the .txt suffix
+#    - [config] metadata / db_id  — metadata TSV path and its file stem
+#                                   (shipped default: test/fixtures/metadata/D21122_6sample.txt
+#                                   with db_id = "D21122_6sample")
 #    - [config] index / GTF       — your STAR index directory and GTF
 # 3. Preview the plan
 oxo-flow dry-run main.oxoflow
@@ -114,10 +120,10 @@ single-end branch (upstream routes the same way at load time). The port
 declares the branch as sample-group metadata: keep every sample in the
 `[[sample_groups]]` entry matching its `paired` value — `cohort` for
 PAIRED, `single` for SINGLE (`merge_reads.py` fails fast on a mismatch).
-The bundled example dataset (D21122) is all-PAIRED, so the `single` group
-ships empty. `test/fixtures/metadata/D21122_single_example.txt` shows the
-single-end metadata shape (placeholder SRR accessions — replace them with
-real ones).
+The bundled example dataset (D21122_6sample) is all-PAIRED, so the `single`
+group ships empty. `test/fixtures/metadata/D21122_single_example.txt` shows
+the single-end metadata shape (placeholder SRR accessions — replace them
+with real ones).
 
 ### ENCODE entry point (main_encode.oxoflow)
 
@@ -176,7 +182,7 @@ supports cluster hooks.
 
 | Upstream rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
-| get_sra | `get_sra` | python 3.11 + pandas 3.0.5 | run: block ported to `scripts/get_sra.py` (identical symlink logic, hardened: identifiers validated, symlinks replaced atomically via temp-link + rename so stale/broken links are retargeted instead of raising `FileExistsError`). Single-instance script rule (oxo-flow fans out over `{sample}`/`{pair_id}` only); iterates the same metadata SRR values. Splits multi-SRR values on `srr_separator` like the upstream merge input functions and run.py `check_sra_files` (upstream get_sra itself does not split — latent bug for multi-SRR rows). No declared outputs (per-SRR paths are dynamic). |
+| get_sra | `get_sra` | python 3.11 + pandas 3.0.5 | run: block ported to `scripts/get_sra.py` (identical symlink logic, hardened: identifiers validated, symlinks replaced atomically via temp-link + rename so stale/broken links are retargeted instead of raising `FileExistsError`). Single-instance script rule (oxo-flow fans out over `{sample}`/`{pair_id}` only); iterates the same metadata SRR values. Splits multi-SRR values on `srr_separator` like the upstream merge input functions; the ported `check_sra_files` uses the same configured separator (upstream hardcoded a comma), and upstream `get_sra` itself does not split — latent bug for multi-SRR rows. No declared outputs (per-SRR paths are dynamic). |
 | data_conversion_pair | `sra_dump` | sra-tools 3.1.1 | `fasterq-dump sra/<SRR> -O <staging>` identical per SRR, one rule instance per sample; global `limit_dump` cap preserved: `[resource_groups] limit_dump = { max = 2 }` (upstream run.py `--resources limit_dump=2`). Each rule instance runs its SRRs sequentially (one fasterq-dump worker per rule, so two instances = at most two concurrent dumps; the old per-rule 2-worker pool multiplied to four). Normal runs clear the marker/merge-completion markers and stale outputs before staging, verify non-empty outputs, publish all files atomically with `os.replace`, then write the marker atomically. `recover_sample()` (called by merge rules in the `download` env) stages and atomically publishes only missing, unconsumed read-side files while keeping the existing marker until recovery succeeds. The `when = "wildcard.paired == 'PAIRED'"` gate routes it to paired samples. Script deps (python/pandas) join the download env — oxo-flow runs one environment per rule, upstream split input function (base env) and command (download env). |
 | data_conversion_single | `sra_dump` (same rule) | sra-tools 3.1.1 | Ported: fasterq-dump derives the output naming from the archive itself, so the two upstream rules collapse into one script rule (single-end archives produce `sra/{SRR}.fastq`; `scripts/dump_sra.py` verifies either output shape). Upstream needed two rules only because its DAG declared the output names statically. Per-sample routing via sample-group metadata (`paired = "PAIRED"/"SINGLE"`) + `when` gates. |
 | merge_R1_data | `merge_R1_data` | coreutils `cat` (via python script) | Input function `get_merged_input_data_R1` ported to `scripts/merge_reads.py --read 1`; identical `cat … > 00_raw_data/{sample}_R1.fq` semantics but written atomically (temp in output dir + fsync + rename) before consuming/deleting per-SRR FASTQs. Runs in `envs/download.yaml` (python/pandas + sra-tools) because a dump marker with missing FASTQs triggers sample-locked, staged `fasterq-dump` recovery instead of a 90-minute poll; recovery publishes only missing unconsumed files for this read side and keeps the marker until all mates complete. Per-read completion markers (`sra/<sample>.merge<read>.done`) let the last mate invalidate the shared dump marker without a concurrent R1/R2 recovery clobbering the other mate. Gated to PAIRED samples. `limit_merge` cap preserved: 1 unit per rule + `[resource_groups] limit_merge = { max = 2 }` (upstream run.py `--resources limit_merge=2`). |
@@ -184,7 +190,7 @@ supports cluster hooks.
 | merge_data | `merge_data` | coreutils `cat` (via python script) | Ported single-end branch: `scripts/merge_reads.py --read 0` consumes `sra/{SRR}.fastq` and writes `00_raw_data/{sample}.fq` atomically with sample-locked recovery, per-read marker completion, and dump-marker invalidation; runs in the download env; gated to SINGLE samples; same `limit_merge` cap. `--read 0` fails fast on a PAIRED sample (metadata `paired` column), matching upstream run.py's validation. |
 | data_clean_pair | `data_clean_pair` | fastp 1.3.6 | Same fastp flags (`-w`, `-i/-I`, `-o/-O`, `-j log/{sample}.json`, `-h log/{sample}.html`); stdout/stderr redirected POSIX-portably with `> log/{sample}_fastp.log 2>&1` (the upstream bash-only `&>` backgrounds fastp under dash), strict shell, stale outputs removed, partial outputs removed on failure, non-empty outputs asserted. Gated to PAIRED samples. Upstream does not pin fastp; resolved from bioconda on 2026-08-15. Threads 8 (upstream `fastp_threads` baked into `[rules.resources]`). |
 | data_clean_single | `data_clean_single` | fastp 1.3.6 | Ported single-end branch: same fastp flags minus `-I/-O` (`-i 00_raw_data/{sample}.fq -o 01_clean_data/{sample}.fq`), strict shell with stale/partial cleanup and portable log redirection, threads 8; gated to SINGLE samples. |
-| align_and_count | `align_and_count` | star 2.7.11b | Command byte-identical (flags, `--outFileNamePrefix`, `--limitBAMsortRAM $((10000 * 1000000))`, `--quantMode GeneCounts`, `--outTmpKeep None`, `mv …_Log.final.out` to log), wrapped in strict shell with stale/partial output cleanup and non-empty assertions. Threads 20 (upstream `star_threads` baked in); gated to PAIRED samples. The attempt-based memory escalation lambda (`10000` first attempt, `60000*(attempt-1)` after) is not expressible — the port pins the first-attempt value (`resources.memory = "10G"`). star bumped 2.7.1a → 2.7.11b: the 2019-era binary stalls on modern hosts (live: 20h spin, zero progress). |
+| align_and_count | `align_and_count` | star 2.7.11b | Command byte-identical (flags, `--outFileNamePrefix`, `--limitBAMsortRAM $((10000 * 1000000))`, `--quantMode GeneCounts`, `--outTmpKeep None`, `mv …_Log.final.out` to log), wrapped in strict shell with stale/partial output cleanup and non-empty assertions. Threads 20 (upstream `star_threads` baked in); gated to PAIRED samples. Concurrency is capped at 2 concurrent STARs in both entry points (`limit_align = { max = 2 }`, 1 unit claimed per align rule; 2 × 20 threads fits a 64-core shared box). The attempt-based memory escalation lambda (`10000` first attempt, `60000*(attempt-1)` after) is not expressible — the port pins the first-attempt value (`resources.memory = "10G"`). star bumped 2.7.1a → 2.7.11b: the 2019-era binary stalls on modern hosts (live: 20h spin, zero progress). |
 | build_bam_index | `build_bam_index` | samtools 1.22 | `samtools index -@ 4 {input}` identical; strict shell clears a stale `.bai` first, removes it on failure, and asserts a non-empty index. samtools 1.22 pinned (1.24's htslib conflicts with star 2.7.11b; combo live-verified). |
 | bamtobw | `bamtobw` | deeptools 3.5.6 | Same arguments (`-p 10 --binSize 50 --effectiveGenomeSize <config> --normalizeUsing BPM -b … -o 04_bigwig/{sample}.bw`) with `--effectiveGenomeSize {config.effective_genome_size}`; default `2913022398` is the upstream human GRCh38 value, override for non-human references. Strict shell with stale/partial cleanup and non-empty assertion. Upstream does not pin deeptools; resolved from bioconda on 2026-08-15. |
 | combine_count | `combine_count` | python 3.11 + pandas 3.0.5 | run: block ported verbatim to `scripts/combine_count.py` (same merge order and column renaming); per-sample counts gathered via `expand_inputs` over the sample list. Adds a fail-fast check that `[config] db_id` matches the metadata file name (upstream derives DB_ID at load time). Upstream runs in the snakemake base env (`snakemake==8.16 pandas`); snakemake itself is not needed — oxo-flow is the orchestrator. |
@@ -192,7 +198,7 @@ supports cluster hooks.
 | onsuccess | `DGE_analysis` shell (in-rule) | shell + smtplib | Upstream workflow-level `onsuccess` (`rm -rf 02_read_align` + optional email) runs at the end of the final rule's shell: after Rscript succeeds and all bamtobw/build_bam_index instances are complete, `rm -rf -- 02_read_align` cleans the align intermediates and, when `mail = true`, `scripts/send_mail.py` sends the success email best-effort. The SMTP password is never in config/argv: it is read from a host-side `0600` `sender_password_file` (group/world access rejected); SMTP/OSError/timeout failures are printed without the secret and exit 0, while missing/insecure credentials fail closed (no `|| true` masking). Upstream `client.quit()` NameError fixed. `mail` defaults false, as upstream. Implemented in-rule rather than as `on_success` because engine 0.36 rejects lifecycle hooks on the Slurm cluster path (Traitome/oxo-flow#1599). |
 | onerror | not declared (upstream failure email) | — | The upstream workflow-level `onerror` failure email is not declared because engine 0.36 rejects `[workflow] on_error` hooks on the Slurm cluster path (Traitome/oxo-flow#1599); `mail` defaults false (no-op upstream by default). The login-side batch runner's bark/feishu notifications (`scripts/notify.py`) remain available. Restore the hook once the engine supports cluster lifecycle hooks. |
 | Snakefile_ENCODE | `main_encode.oxoflow` (8 rules) | fastp 1.3.6, star 2.7.11b, samtools 1.22, deeptools 3.5.6, R 4.3.2 | Ported entry point: ENCODE metadata columns (`R1_file_accession`/`R2_file_accession`/`runtype`), `scripts/DESeq2_diff_encode.R` copied verbatim, pre-downloaded FASTQ inputs. `get_raw_data` input function → `scripts/clean_encode.py`: same fastp flags but invoked as an argv list with `subprocess.run` (no `shell=True`, no `&>`; identifiers validated; explicit stdout/stderr log redirection; stale/partial outputs removed and non-empty outputs validated). The shipped `ENCODE_example.txt` fixture is comment-free so pandas reads it directly. Two upstream latent bugs fixed (documented deviations): `data_clean_pair` IndexErrors on single-ended samples, and `align_and_count` declares fixed r1/r2 inputs — both split into paired/single rules gated by `runtype`. DGE terminal cleanup is ordered after all BAM consumers as in the main workflow. Upstream `use_download`/`download_path` is dead code (computed, never read) — dropped. |
-| run.py | `scripts/run_batch.py` | python 3.11 + pandas 3.0.5 | Batch runner ported: metadata validation and SRA checks verbatim; drives `oxo-flow run … metadata=… db_id=… -j N -r 3` per metadata file (upstream `--restart-times 3`); moves files to `finished/`/`failed/`; bark/feishu via notify.py; summary stats. `--cores` default 79 like upstream; `--profile` maps to upstream `--executor_profile_path`; `--unlock`/`--rerun-incomplete`/`--latency-wait` are native oxo-flow checkpoint semantics — nothing to do. |
+| run.py | `scripts/run_batch.py` | python 3.11 + pandas 3.0.5 | Batch runner ported: metadata validation and SRA checks (multi-SRR values split on the workflow's `[config] srr_separator`, default comma); drives `oxo-flow run … metadata=… db_id=… -j N -r 3` per metadata file (upstream `--restart-times 3`); moves files to `finished/`/`failed/`; bark/feishu via notify.py; summary stats; exits nonzero when any task fails. `--cores` default 79 like upstream; `--profile` maps to upstream `--executor_profile_path`; `--unlock`/`--rerun-incomplete`/`--latency-wait` are native oxo-flow checkpoint semantics — nothing to do. |
 | slurm/config.yaml | `profiles/slurm.toml` ([cluster]) | — | Ported: `executor: slurm` → `backend = "slurm"`, `jobs: 100` → `max_submitted = 100`, `runtime=120` → `walltime = "2h"`. Upstream set-threads/set-resources live in the workflow's per-rule resources; the cluster-only align mem bump (64000) is not expressible in a profile, so the pinned 10G applies on the cluster too. Opt-in: `oxo-flow run main.oxoflow --profile slurm`. |
 | config.yaml bark/feishu | `scripts/notify.py` | python 3.11 | Notification helpers ported: `feishu_notification` verbatim from upstream `scripts/utilize.py`; `bark_notification` fixed — the upstream function is a silent no-op (assigns `base_url`, never sends), the port implements the intended GET `{api}/oxo-flow/{contents}`. Notification failures exit 1 but never change a run's outcome (run_batch.py). |
 | scripts/update_json.py | `scripts/update_json.py` (verbatim) | python 3.11 | Copied byte-identical — external-orchestration `file_dict.json` tracker; no caller in either workflow, same as upstream. |
@@ -218,14 +224,19 @@ bash test/run.sh
 executed runtime suite (`test/test_*.py`). The suite exercises the metadata
 scripts, rule shells under `/bin/sh` and `/bin/dash`, failure injection and
 rerun paths, the paired/single branches of both workflows, the ENCODE path,
-mail delivery via a fake SMTP boundary, DGE cleanup ordering, and dump
-concurrency (`max <= 2` across two rule instances), using minimal
-deterministic fixtures and boundary stubs. Recovery tests include an
-env-realistic harness (each merge rule runs with a PATH built from its
-declared conda env spec: `download` has `fasterq-dump`, `count` does not)
-and concurrent paired R1/R2 recovery through the sample lock. Engine
-integration runs when `oxo-flow` is available. CI installs the same pandas
-pin and runs the whole suite with the latest engine release.
+mail delivery via a fake SMTP boundary, DGE cleanup ordering, dump
+concurrency (`max <= 2` across two rule instances), the shipped-default
+metadata/db_id/sample-group contract (including an engine run through
+`combine_count` with the default config), STAR alignment concurrency
+(`limit_align = 2`), batch-runner `srr_separator` handling and
+failure exit codes, and real-engine runs with shell-metacharacter
+srr_separator values (`;`, `|`) through both paired and single-end branches,
+using minimal deterministic fixtures and boundary stubs.
+Recovery tests include an env-realistic harness (each merge rule runs with a
+PATH built from its declared conda env spec: `download` has `fasterq-dump`,
+`count` does not) and concurrent paired R1/R2 recovery through the sample
+lock. Engine integration runs when `oxo-flow` is available. CI installs the
+same pandas pin and runs the whole suite with the latest engine release.
 
 ## License
 

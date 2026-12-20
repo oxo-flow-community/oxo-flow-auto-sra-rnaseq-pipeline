@@ -8,11 +8,15 @@ upstream runner drove one snakemake run per file:
      SRR non-empty; every paired value PAIRED or SINGLE) — upstream
      validate_metadata_file, verbatim;
   2. check that every SRR's .sra file exists — upstream check_sra_files,
-     verbatim;
+     splitting multi-SRR values on the workflow's [config] srr_separator
+     (upstream hardcoded a comma);
   3. run the workflow with `metadata=<file> db_id=<basename>` overrides
      (upstream wrote a per-file temp config with config['metadata']);
   4. move the metadata file to finished/ or failed/;
   5. send bark / feishu notifications from the workflow's [config] keys.
+
+The process exits nonzero when any task fails (a failed oxo-flow run or
+timeout), so callers can rely on the exit status.
 
 Upstream mapping:
   --cores                -> oxo-flow run -j (upstream default 79)
@@ -49,6 +53,11 @@ from notify import bark_notification, feishu_notification
 # variables from rule processes, so an exported environment variable is not a
 # reliable credential channel on the engine path.
 def check_config(config):
+    if "srr_separator" in config:
+        separator = config.get("srr_separator")
+        if not isinstance(separator, str) or separator == "":
+            print("srr_separator must be a non-empty string", file=sys.stderr)
+            return False
     if config.get("mail"):
         for key in ("sender", "mail_to"):
             if not config.get(key):
@@ -227,8 +236,8 @@ def validate_metadata_file(metadata_file):
         return [f"Error reading metadata file: {str(e)}"]
 
 
-def check_sra_files(metadata_file, sra_dir):
-    """Upstream run.py check_sra_files, verbatim."""
+def check_sra_files(metadata_file, sra_dir, separator=","):
+    """Upstream run.py check_sra_files, with the workflow's srr_separator."""
     try:
         df = pd.read_csv(metadata_file, sep='\t')
         missing_files = []
@@ -239,7 +248,7 @@ def check_sra_files(metadata_file, sra_dir):
             if pd.isna(srr_value) or str(srr_value).strip().upper() in ['NA', 'NAN', '']:
                 continue  # 跳过无效的SRR值（这些应该已经在validate_metadata_file中被捕获）
 
-            srr_list = str(srr_value).strip().split(',')
+            srr_list = str(srr_value).strip().split(separator)
 
             for srr in srr_list:
                 srr = srr.strip()
@@ -284,7 +293,9 @@ def main():
         base_config = tomllib.load(f).get("config", {})
 
     if not check_config(base_config):
-        sys.exit("invalid config: check mail/bark/feishu keys in [config]")
+        sys.exit("invalid config: check srr_separator/mail/bark/feishu keys in [config]")
+
+    srr_separator = base_config.get("srr_separator", ",")
 
     finished_dir = "finished"
     failed_dir = "failed"
@@ -321,7 +332,7 @@ def main():
         print(f"Metadata file {metadata_file} is valid. Checking SRA files...")
 
         # 检查SRA文件是否存在
-        missing_files = check_sra_files(metadata_file, args.sra_dir)
+        missing_files = check_sra_files(metadata_file, args.sra_dir, srr_separator)
 
         if missing_files:
             print(f"Skipping {metadata_file} - Missing SRA files:")
@@ -371,6 +382,9 @@ def main():
         print(f"\nSkipped files:")
         for skipped_file in skipped_files:
             print(f"  - {skipped_file}")
+
+    if failed_tasks > 0:
+        sys.exit(1)
 
 
 if __name__ == '__main__':
