@@ -1,5 +1,6 @@
 import gzip
 import importlib.util
+import json
 import os
 import shutil
 import sys
@@ -276,6 +277,137 @@ class RunBatchConfigTests(unittest.TestCase):
         self.assertFalse(self.mod.check_config(cfg))
         os.environ.pop("OXO_SMTP_PASSWORD", None)
         self.assertTrue(self.mod.check_config({"mail": False}))
+
+    def test_srr_separator_config_validated(self):
+        self.assertTrue(self.mod.check_config({"mail": False}))
+        self.assertTrue(self.mod.check_config({"mail": False, "srr_separator": ";"}))
+        self.assertFalse(self.mod.check_config({"mail": False, "srr_separator": ""}))
+
+    def test_check_sra_files_honors_configured_separator(self):
+        header = ["Dataset", "GSE", "GSM", "gene", "method", "celline", "group",
+                  "group_name", "type", "platform", "SRR", "paired"]
+        meta = self.tmp / "meta.txt"
+        support.write_tsv(meta, header, [
+            ["D", "GSE1", "S1", "G", "ko", "C", "treat", "n", "SRA", "P", "SRR1; SRR2", "PAIRED"],
+        ])
+        sra_dir = self.tmp / "sra"
+        for srr in ("SRR1", "SRR2"):
+            path = sra_dir / srr / f"{srr}.sra"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"SRA:{srr}\n")
+        self.assertEqual(self.mod.check_sra_files(str(meta), str(sra_dir), ";"), [])
+        missing = self.mod.check_sra_files(str(meta), str(sra_dir))
+        self.assertEqual(len(missing), 1)
+        self.assertIn("SRR1; SRR2", missing[0])
+        # The historical comma-separated default still works.
+        meta_comma = self.tmp / "meta_comma.txt"
+        support.write_tsv(meta_comma, header, [
+            ["D", "GSE1", "S1", "G", "ko", "C", "treat", "n", "SRA", "P", "SRR1,SRR2", "PAIRED"],
+        ])
+        self.assertEqual(self.mod.check_sra_files(str(meta_comma), str(sra_dir)), [])
+
+    def _fake_oxo(self):
+        path = self.tmp / "fake_oxo"
+        path.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "argv = sys.argv[1:]\n"
+            "log = os.environ.get('FAKE_OXO_LOG')\n"
+            "if log:\n"
+            "    with open(log, 'a', encoding='utf-8') as fh:\n"
+            "        fh.write(json.dumps(argv) + '\\n')\n"
+            "if argv and argv[0] == '--version':\n"
+            "    print('oxo-flow fake 0.0.0')\n"
+            "    sys.exit(0)\n"
+            "if argv and argv[0] == 'run':\n"
+            "    sys.exit(int(os.environ.get('FAKE_OXO_RUN_EXIT', '0')))\n"
+            "sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        os.chmod(path, 0o755)
+        return path
+
+    def _run_batch_cli(self, workdir, unfinished, workflow_name, fake_oxo,
+                       sra_dir, extra_env=None):
+        env = support.make_env(self.tmp)
+        env["FAKE_OXO_LOG"] = str(self.tmp / "fake_oxo.log")
+        if extra_env:
+            env.update(extra_env)
+        cmd = [
+            sys.executable, str(SCRIPTS / "run_batch.py"), str(unfinished),
+            "--workflow", workflow_name, "--root_dir", str(workdir),
+            "--oxo", str(fake_oxo), "--sra_dir", str(sra_dir), "--cores", "4",
+        ]
+        return support.run_cmd(cmd, cwd=workdir, env=env, timeout=60)
+
+    def _oxo_calls(self):
+        log = self.tmp / "fake_oxo.log"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+    def test_batch_cli_semicolon_separator_runs_and_moves_finished(self):
+        workdir = self.tmp / "semi-work"
+        workdir.mkdir()
+        unfinished = self.tmp / "semi-unfinished"
+        unfinished.mkdir()
+        header = ["Dataset", "GSE", "GSM", "gene", "method", "celline", "group",
+                  "group_name", "type", "platform", "SRR", "paired"]
+        support.write_tsv(unfinished / "D1.txt", header, [
+            ["D", "GSE1", "S1", "G", "ko", "C", "treat", "n", "SRA", "P", "SRR1; SRR2", "PAIRED"],
+        ])
+        sra_dir = self.tmp / "semi-sra"
+        for srr in ("SRR1", "SRR2"):
+            path = sra_dir / srr / f"{srr}.sra"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"SRA:{srr}\n")
+        (workdir / "wf.oxoflow").write_text(
+            '[config]\nsrr_separator = ";"\nmail = false\nbark = false\nfeishu = false\n',
+            encoding="utf-8",
+        )
+        res = self._run_batch_cli(
+            workdir, unfinished, "wf.oxoflow", self._fake_oxo(), sra_dir,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue((workdir / "finished" / "D1.txt").is_file())
+        self.assertFalse((unfinished / "D1.txt").exists())
+        self.assertIn("Successfully processed: 1", res.stdout)
+        self.assertIn("Skipped tasks: 0", res.stdout)
+        runs = [call for call in self._oxo_calls() if call and call[0] == "run"]
+        self.assertEqual(len(runs), 1)
+        self.assertIn("db_id=D1", runs[0])
+        self.assertTrue(any(a.startswith("metadata=") and a.endswith("D1.txt") for a in runs[0]))
+
+    def test_batch_cli_failed_task_exits_nonzero_and_moves_failed(self):
+        workdir = self.tmp / "fail-work"
+        workdir.mkdir()
+        unfinished = self.tmp / "fail-unfinished"
+        unfinished.mkdir()
+        header = ["Dataset", "GSE", "GSM", "gene", "method", "celline", "group",
+                  "group_name", "type", "platform", "SRR", "paired"]
+        support.write_tsv(unfinished / "F1.txt", header, [
+            ["D", "GSE1", "S1", "G", "ko", "C", "treat", "n", "SRA", "P", "SRR1", "PAIRED"],
+        ])
+        sra_dir = self.tmp / "fail-sra"
+        path = sra_dir / "SRR1" / "SRR1.sra"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("SRA:SRR1\n")
+        (workdir / "wf.oxoflow").write_text(
+            '[config]\nsrr_separator = ","\nmail = false\nbark = false\nfeishu = false\n',
+            encoding="utf-8",
+        )
+        res = self._run_batch_cli(
+            workdir, unfinished, "wf.oxoflow", self._fake_oxo(), sra_dir,
+            extra_env={"FAKE_OXO_RUN_EXIT": "5"},
+        )
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertTrue((workdir / "failed" / "F1.txt").is_file())
+        self.assertFalse((unfinished / "F1.txt").exists())
+        self.assertIn("Failed tasks: 1", res.stdout)
+        self.assertIn("All failed files:", res.stdout)
+        self.assertIn("F1.txt", res.stdout)
+        runs = [call for call in self._oxo_calls() if call and call[0] == "run"]
+        self.assertEqual(len(runs), 1)
 
 
 if __name__ == "__main__":
