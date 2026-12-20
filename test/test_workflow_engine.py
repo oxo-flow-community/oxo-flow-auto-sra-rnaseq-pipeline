@@ -171,6 +171,35 @@ class EngineStaticGuardTests(unittest.TestCase):
         align["resources"]["groups"]["limit_align"] = 2
         self.assertFalse(align_config_ok(overclaim))
 
+    def test_srr_separator_quoted_in_all_script_invocations(self):
+        quoted_token = "'{config.srr_separator}'"
+
+        def occurrences(wf):
+            total = 0
+            for rule in wf["rules"]:
+                script = rule.get("script", "")
+                total += script.count("{config.srr_separator}")
+            return total
+
+        def all_quoted(wf):
+            for rule in wf["rules"]:
+                script = rule.get("script", "")
+                if "{config.srr_separator}" in script.replace(quoted_token, ""):
+                    return False
+            return True
+
+        expected = {"main.oxoflow": 5, "main_encode.oxoflow": 0}
+        for name, count in expected.items():
+            wf = support.load_toml(name)
+            self.assertEqual(occurrences(wf), count, name)
+            self.assertTrue(all_quoted(wf), f"{name}: unquoted {{config.srr_separator}}")
+        # Mutation self-test: reverting the quoting must fail the guard.
+        main_wf = support.load_toml("main.oxoflow")
+        mutated = json.loads(json.dumps(main_wf))
+        rule = next(r for r in mutated["rules"] if quoted_token in r.get("script", ""))
+        rule["script"] = rule["script"].replace(quoted_token, "{config.srr_separator}")
+        self.assertFalse(all_quoted(mutated))
+
 
 class EnginePlanTests(unittest.TestCase):
     def setUp(self):
@@ -513,6 +542,77 @@ class EngineRunTests(unittest.TestCase):
         self.assertEqual(len(star), 3)
         # limit_align max=2 and one unit per align rule permits two STARs at once.
         self.assertEqual(support.max_overlap(star), 2)
+
+    def test_main_srr_separator_shell_metachar_executed(self):
+        header = ["Dataset", "GSE", "GSM", "gene", "method", "celline", "group",
+                  "group_name", "type", "platform", "SRR", "paired"]
+        paired_srrs = ["SRR9200001", "SRR9200002"]
+        single_srrs = ["SRR9200003", "SRR9200004"]
+        all_srrs = paired_srrs + single_srrs
+        for sep_label, separator in (("semicolon", ";"), ("pipe", "|")):
+            with self.subTest(separator=separator):
+                tmp = self.tmp / f"sep-{sep_label}"
+                tmp.mkdir()
+                meta_text = "\t".join(header) + "\n" + "\n".join([
+                    "\t".join(["D", "GSE1", "S1", "G", "ko", "C", "treat", "n",
+                               "SRA", "P", separator.join(paired_srrs), "PAIRED"]),
+                    "\t".join(["D", "GSE1", "S2", "G", "ko", "C", "control", "n",
+                               "SRA", "P", separator.join(single_srrs), "SINGLE"]),
+                ]) + "\n"
+                staged = tmp / "staged_sra"
+                for srr in all_srrs:
+                    path = staged / srr / f"{srr}.sra"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(f"SRA:{srr}\n")
+                index = tmp / "star_index"
+                index.mkdir()
+                gtf = tmp / "genes.gtf"
+                gtf.write_text("")
+                extra = {
+                    "STUB_PAIRED_SRRS": ",".join(paired_srrs),
+                    "STUB_FASTERQ_SLEEP": "0.01",
+                    "STUB_FASTP_SLEEP": "0.01",
+                    "STUB_STAR_SLEEP": "0.01",
+                    "STUB_SAMTOOLS_SLEEP": "0.01",
+                    "STUB_BAMTOBW_SLEEP": "0.01",
+                    "STUB_RSCRIPT_SLEEP": "0.01",
+                }
+                env = support.make_env(tmp, extra=extra)
+                work, wf, meta = support.prepare_engine_workdir(
+                    tmp, "main.oxoflow", {"cohort": ["S1"], "single": ["S2"]},
+                    "SEP.txt", meta_text, envvars=engine_envvars(env),
+                )
+                wf_path = work / wf
+                wf_text = wf_path.read_text(encoding="utf-8")
+                self.assertEqual(wf_text.count('srr_separator = ","'), 1)
+                wf_text = wf_text.replace(
+                    'srr_separator = ","', f'srr_separator = "{separator}"', 1,
+                )
+                wf_path.write_text(wf_text, encoding="utf-8")
+                args = {
+                    "metadata": str(meta),
+                    "db_id": "SEP",
+                    "sra_data_path": str(staged),
+                    "index": str(index),
+                    "GTF": str(gtf),
+                    "effective_genome_size": "7654321",
+                }
+                res = self.run_engine(work, wf, args, env)
+                self.assertEqual(res.returncode, 0, res.stdout[-4000:] + "\n" + res.stderr[-4000:])
+                counts = work / "03_merged_counts" / "SEP.tsv"
+                self.assertTrue(counts.is_file())
+                header_row, rows = parse_tsv(counts)
+                self.assertEqual(set(header_row[1:]), {"S1", "S2"})
+                values = {
+                    row[0]: dict(zip(header_row[1:], map(int, row[1:])))
+                    for row in rows
+                }
+                for sample in ("S1", "S2"):
+                    self.assertEqual(values["ENSG000001"][sample], 10)
+                    self.assertEqual(values["ENSG000002"][sample], 20)
+                    self.assertEqual(values["ENSG000003"][sample], 30)
+                fq = support.load_records(tmp / "stub_state", "fasterq-dump")
+                self.assertEqual(sorted(rec["srr"] for rec in fq), all_srrs)
 
     def setup_encode(self):
         tmp = self.tmp / "encode"

@@ -63,8 +63,10 @@ git clone https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipelin
   (one row per sample) with the columns:
   `Dataset GSE GSM gene method celline group group_name type platform SRR paired`.
   Multiple SRR runs per sample are comma-joined in the `SRR` column
-  (separator configurable via `srr_separator`). The `group` column holds
-  the DESeq2 design groups (`treat` / `control`).
+  (separator configurable via `srr_separator`; it is single-quoted on
+  script command lines so shell metacharacters such as `;` and `|` pass
+  through literally). The `group` column holds the DESeq2 design groups
+  (`treat` / `control`).
 - **Compute**: up to 20 threads / 10 GB per rule (`align_and_count`), at
   most 2 concurrent STAR alignments (`limit_align = { max = 2 }`, 1 unit
   per align rule), 8 threads (`data_clean_pair`), 10 (`bamtobw`), 4
@@ -226,8 +228,10 @@ mail delivery via a fake SMTP boundary, DGE cleanup ordering, dump
 concurrency (`max <= 2` across two rule instances), the shipped-default
 metadata/db_id/sample-group contract (including an engine run through
 `combine_count` with the default config), STAR alignment concurrency
-(`limit_align = 2`), and batch-runner `srr_separator` handling and
-failure exit codes, using minimal deterministic fixtures and boundary stubs.
+(`limit_align = 2`), batch-runner `srr_separator` handling and
+failure exit codes, and real-engine runs with shell-metacharacter
+srr_separator values (`;`, `|`) through both paired and single-end branches,
+using minimal deterministic fixtures and boundary stubs.
 Recovery tests include an env-realistic harness (each merge rule runs with a
 PATH built from its declared conda env spec: `download` has `fasterq-dump`,
 `count` does not) and concurrent paired R1/R2 recovery through the sample
