@@ -18,6 +18,11 @@ ENC_HEADER = ["Experiment_name", "sample", "celline", "gene", "group",
               "Experiment_group", "DatasetName"]
 
 
+def parse_combined(path):
+    lines = Path(path).read_text(encoding="utf-8").strip().splitlines()
+    return lines[0].split("\t"), [line.split("\t") for line in lines[1:]]
+
+
 def enc_row(sample, r1, r2, runtype="paired-ended"):
     return ["E1", sample, "MCF7", "TP53", "treat", r1, r2, runtype, "E1", "D"]
 
@@ -48,6 +53,23 @@ class CleanEncodeTests(unittest.TestCase):
         cmd = [sys.executable, str(SCRIPTS / "clean_encode.py"),
                "--metadata", str(meta), "--sample", sample, "--mode", mode]
         return support.run_cmd(cmd, cwd=self.work, env=env or self.env)
+
+    def test_clean_encode_spaced_metadata_and_sample_paths(self):
+        self.write_inputs(["ENCFF001", "ENCFF002"])
+        meta = self.work / "meta data with space.txt"
+        support.write_tsv(meta, ENC_HEADER, [enc_row("S1", "ENCFF001", "ENCFF002")])
+        res = self.run_clean(meta, "S1", "paired")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out1 = self.work / "01_clean_data" / "S1_R1.fq"
+        out2 = self.work / "01_clean_data" / "S1_R2.fq"
+        self.assertTrue(out1.is_file() and out2.is_file())
+        # single mode also accepts the spaced metadata path.
+        self.write_inputs(["ENCFF002"])
+        meta_single = self.work / "meta single data.txt"
+        support.write_tsv(meta_single, ENC_HEADER, [enc_row("S2", "ENCFF002", "", "single-ended")])
+        res = self.run_clean(meta_single, "S2", "single")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((self.work / "01_clean_data" / "S2.fq").is_file())
 
     def test_paired_branch_argv_await_and_log_redirection(self):
         self.write_inputs(["ENCFF001", "ENCFF002"])
@@ -223,6 +245,34 @@ class CombineCountTests(unittest.TestCase):
                   for line in lines[1:]}
         self.assertEqual(values["ENSG1"], {"S1": 11, "S2": 30})
         self.assertEqual(values["ENSG2"], {"S1": 21, "S2": 40})
+
+    def test_combine_counts_dir_samples_list_spaced_paths(self):
+        spaced = self.work / "counts dir with space"
+        spaced.mkdir()
+        for name, rows in (("S1", [("ENSG1", 10), ("ENSG2", 20)]),
+                           ("S2", [("ENSG1", 30), ("ENSG2", 40)])):
+            with open(spaced / f"{name}_ReadsPerGene.out.tab", "w", encoding="utf-8") as fh:
+                for gene, c in rows:
+                    fh.write(f"{gene}\t{c}\t0\t0\n")
+        out_dir = self.work / "out dir with space"
+        meta = self.work / "TEST DATA.txt"
+        meta.write_text("GSM\tgroup\nS1\ttreat\nS2\tcontrol\n")
+        out = out_dir / "TEST DATA.tsv"
+        cmd = [sys.executable, str(SCRIPTS / "combine_count.py"),
+               "--counts-dir", str(spaced), "--samples-list", "S1, S2",
+               "--metadata", str(meta), "--output", str(out)]
+        res = support.run_cmd(cmd, cwd=self.work, env=self.env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        header, rows = parse_combined(out)
+        self.assertEqual(set(header[1:]), {"S1", "S2"})
+        values = {r[0]: dict(zip(header[1:], map(int, r[1:]))) for r in rows}
+        self.assertEqual(values["ENSG1"], {"S1": 10, "S2": 30})
+        self.assertEqual(values["ENSG2"], {"S1": 20, "S2": 40})
+        # Missing --counts and missing --counts-dir/--samples-list fail closed.
+        res = support.run_cmd(
+            [sys.executable, str(SCRIPTS / "combine_count.py"),
+             "--metadata", str(meta), "--output", str(out)], cwd=self.work, env=self.env)
+        self.assertNotEqual(res.returncode, 0)
 
     def test_mismatch_and_missing_inputs_clear_stale_output(self):
         c1 = self.write_counts("S1", [("ENSG1", 10)])

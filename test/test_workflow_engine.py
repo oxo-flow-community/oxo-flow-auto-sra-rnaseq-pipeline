@@ -429,6 +429,69 @@ class EngineRunTests(unittest.TestCase):
         (work / source_name).write_text(text, encoding="utf-8")
         return work
 
+    def test_spaced_paths_through_full_engine_run(self):
+        """Metadata, SRA root, references, output dirs and mail files all
+        contain spaces: the quoted rule commands must keep every path as one
+        argv element (regression for the unquoted script placeholders)."""
+        tmp = self.tmp / "dir with spaces"
+        tmp.mkdir()
+        text, srrs = main_metadata()
+        staged = tmp / "staged sra root"
+        for srr in srrs:
+            path = staged / srr / f"{srr}.sra"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"SRA:{srr}\n")
+        index = tmp / "star index"
+        index.mkdir()
+        gtf = tmp / "genes file.gtf"
+        gtf.write_text("")
+        pw = tmp / "smtp pass.txt"
+        pw.write_text(SECRET_FILE + "\n")
+        os.chmod(pw, 0o600)
+        extra = {
+            "STUB_PAIRED_SRRS": "SRR9000001,SRR9000002,SRR9000003,SRR9000004",
+            "STUB_FASTERQ_SLEEP": "0.02",
+            "STUB_FASTP_SLEEP": "0.02",
+            "STUB_STAR_SLEEP": "0.02",
+            "STUB_SAMTOOLS_SLEEP": "0.02",
+            "STUB_BAMTOBW_SLEEP": "0.02",
+            "STUB_RSCRIPT_SLEEP": "0.02",
+            "OXO_TEST_SMTP_MODE": "success",
+        }
+        env = support.make_env(tmp, fake_smtp=True, extra=extra)
+        work, wf, meta = support.prepare_engine_workdir(
+            tmp, "main.oxoflow", {"cohort": ["PAIRED1", "PAIRED2"], "single": ["SINGLE1"]},
+            "TEST DATA.txt", text, envvars=engine_envvars(env),
+        )
+        self.assertIn(" ", str(meta))
+        args = {
+            "metadata": str(meta),
+            "db_id": "TEST DATA",
+            "sra_data_path": str(staged),
+            "index": str(index),
+            "GTF": str(gtf),
+            "effective_genome_size": "7654321",
+            "mail": "true",
+            "sender": "sender@example.com",
+            "mail_to": "to@example.com",
+            "sender_password_file": str(pw),
+        }
+        res = self.run_engine(work, wf, args, env)
+        self.assertEqual(res.returncode, 0, res.stdout[-4000:] + "\n" + res.stderr[-4000:])
+        counts = work / "03_merged_counts" / "TEST DATA.tsv"
+        self.assertTrue(counts.is_file(), f"spaced count matrix missing; stderr: {res.stderr[-1000:]}")
+        header, rows = parse_tsv(counts)
+        self.assertEqual(set(header[1:]), {"PAIRED1", "PAIRED2", "SINGLE1"})
+        values = {r[0]: dict(zip(header[1:], map(int, r[1:]))) for r in rows}
+        self.assertEqual(values["ENSG000001"]["PAIRED1"], 10)
+        rds = work / "05_DGE_analysis" / "TEST DATA.Rds"
+        self.assertTrue(rds.is_file() and rds.stat().st_size > 0)
+        self.assertFalse((work / "02_read_align").exists())
+        for sample in ("PAIRED1", "PAIRED2", "SINGLE1"):
+            self.assertTrue((work / "04_bigwig" / f"{sample}.bw").is_file(), sample)
+            self.assertTrue((work / "00_raw_data" / f"{sample}_R1.fq").is_file()
+                            or (work / "00_raw_data" / f"{sample}.fq").is_file(), sample)
+
     def test_main_shipped_default_config_engine_run_through_combine_count(self):
         tmp = self.tmp / "defaults"
         tmp.mkdir()
