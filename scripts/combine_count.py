@@ -18,10 +18,26 @@ from _common import remove_path
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--counts", required=True, nargs="+")
+    p.add_argument("--counts", nargs="+", default=[])
+    # Whitespace-safe invocation from a POSIX shell rule: the rule passes the
+    # engine-injected comma-separated sample list and the counts directory;
+    # the script derives the exact per-sample paths itself (one argparse value
+    # each instead of a raw `{input}` placeholder that would word-split paths
+    # containing spaces).
+    p.add_argument("--counts-dir", default=None)
+    p.add_argument("--samples-list", default=None)
     p.add_argument("--metadata", required=True)
     p.add_argument("--output", required=True)
-    return p.parse_args()
+    args = p.parse_args()
+    if not args.counts:
+        if not args.counts_dir or args.samples_list is None:
+            p.error("provide --counts or both --counts-dir and --samples-list")
+        samples = [s.strip() for s in args.samples_list.split(",") if s.strip()]
+        args.counts = [
+            os.path.join(args.counts_dir, f"{sample}_ReadsPerGene.out.tab")
+            for sample in samples
+        ]
+    return args
 
 
 def main() -> None:

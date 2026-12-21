@@ -141,7 +141,7 @@ output = ["01_clean_data/{sample}_R1.fq", "01_clean_data/{sample}_R2.fq"]
 temp_output = ["01_clean_data/{sample}_R1.fq", "01_clean_data/{sample}_R2.fq"]
 when = "wildcard.runtype == 'paired-ended'"
 log = "log/{sample}_fastp.log"
-script = "scripts/clean_encode.py --metadata {config.metadata} --sample {sample} --mode paired"
+script = "scripts/clean_encode.py --metadata \"{config.metadata}\" --sample \"{sample}\" --mode paired"
 environment = { conda = "envs/preprocess.yaml" }
 priority = 30
 
@@ -156,7 +156,7 @@ output = ["01_clean_data/{sample}.fq"]
 temp_output = ["01_clean_data/{sample}.fq"]
 when = "wildcard.runtype == 'single-ended'"
 log = "log/{sample}_fastp.log"
-script = "scripts/clean_encode.py --metadata {config.metadata} --sample {sample} --mode single"
+script = "scripts/clean_encode.py --metadata \"{config.metadata}\" --sample \"{sample}\" --mode single"
 environment = { conda = "envs/preprocess.yaml" }
 priority = 30
 
@@ -345,7 +345,19 @@ expand_inputs = [
     { pattern = "02_read_align/{sample}_ReadsPerGene.out.tab", variables = { sample = "config.samples_list" } }
 ]
 output = ["03_merged_counts/{config.db_id}.tsv"]
-script = "scripts/combine_count.py --counts {input} --metadata {config.metadata} --output {output[0]}"
+# Count paths vary with the sample list and may contain whitespace, so a raw
+# `{input}` placeholder would word-split them. Pass the engine-injected
+# comma-separated config.samples_list and counts directory as single quoted
+# arguments; combine_count.py derives the same per-sample paths in Python.
+# The declare-time expand_inputs list above remains the DAG/freshness edge.
+shell = """
+set -eu
+python scripts/combine_count.py \
+    --counts-dir 02_read_align \
+    --samples-list "{config.samples_list}" \
+    --metadata "{config.metadata}" \
+    --output "{output[0]}"
+"""
 environment = { conda = "envs/count.yaml" }
 priority = 35
 

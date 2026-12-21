@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -17,6 +18,37 @@ def rule_by_name(wf, name):
         if r["name"] == name:
             return r
     raise KeyError(name)
+
+
+def unquoted_script_placeholders(script):
+    """Placeholders in a rule `script` command must be double-quoted (or the
+    single-quoted srr_separator), so paths containing whitespace stay one
+    argv element."""
+    issues = []
+    for m in re.finditer(r"\{[^}]+\}", script):
+        token = m.group(0)
+        before = script[m.start() - 1] if m.start() > 0 else ""
+        after = script[m.end()] if m.end() < len(script) else ""
+        if token == "{config.srr_separator}" and before == "'" and after == "'":
+            continue
+        if before == '"' and after == '"':
+            continue
+        issues.append(token)
+    if "{input}" in script:
+        issues.append("{input}")
+    return issues
+
+
+def unquoted_shell_placeholders(shell):
+    issues = []
+    for m in re.finditer(r"\{[^}]+\}", shell):
+        token = m.group(0)
+        before = shell[m.start() - 1] if m.start() > 0 else ""
+        after = shell[m.end()] if m.end() < len(shell) else ""
+        if before == '"' and after == '"':
+            continue
+        issues.append(token)
+    return issues
 
 
 class ShellRuleTests(unittest.TestCase):
@@ -59,6 +91,31 @@ class ShellRuleTests(unittest.TestCase):
             self.assertNotIn("shell=True", text, script)
             self.assertNotIn("&>", text, script)
         self.assertNotIn("ThreadPoolExecutor", (support.ROOT / "scripts" / "dump_sra.py").read_text())
+        # Path placeholders in every rule `script` command are quoted, and the
+        # combine_count shell (variable count inputs) quotes its placeholders.
+        for wf_name in ("main.oxoflow", "main_encode.oxoflow"):
+            wf = support.load_toml(wf_name)
+            for rule in wf["rules"]:
+                if "script" in rule:
+                    self.assertEqual(unquoted_script_placeholders(rule["script"]), [],
+                                     f"{wf_name}:{rule['name']}: {rule['script']}")
+                if rule["name"] == "combine_count":
+                    self.assertIn("shell", rule)
+                    self.assertEqual(unquoted_shell_placeholders(rule["shell"]), [],
+                                     f"{wf_name}: combine_count shell pointers")
+                    self.assertIn('--metadata "{config.metadata}"', rule["shell"])
+                    self.assertIn('--output "{output[0]}"', rule["shell"])
+                    self.assertIn('--samples-list "{config.samples_list}"', rule["shell"])
+        # Mutation self-tests: reverting a quote must fail the guards.
+        wf = support.load_toml("main.oxoflow")
+        rule = rule_by_name(wf, "get_sra")
+        mutated = rule["script"].replace('"{config.metadata}"', "{config.metadata}")
+        self.assertNotEqual(mutated, rule["script"])
+        self.assertIn("{config.metadata}", unquoted_script_placeholders(mutated))
+        rule = rule_by_name(wf, "combine_count")
+        mutated_shell = rule["shell"].replace('"{config.metadata}"', "{config.metadata}")
+        self.assertNotEqual(mutated_shell, rule["shell"])
+        self.assertIn("{config.metadata}", unquoted_shell_placeholders(mutated_shell))
 
     def test_fastp_paired_and_single_shells_redirection_and_failure_cleanup(self):
         cases = [

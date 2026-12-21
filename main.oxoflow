@@ -179,7 +179,7 @@ name = "get_sra"
 description = "Verify locally downloaded .sra files and symlink them into sra/<SRR>/<SRR>.sra (upstream get_sra run: block)"
 input = ["{config.metadata}"]
 output = []
-script = "scripts/get_sra.py --metadata {config.metadata} --sra-data-path {config.sra_data_path} --separator '{config.srr_separator}'"
+script = "scripts/get_sra.py --metadata \"{config.metadata}\" --sra-data-path \"{config.sra_data_path}\" --separator '{config.srr_separator}'"
 environment = { conda = "envs/count.yaml" }
 
 [[rules]]
@@ -187,7 +187,7 @@ name = "sra_dump"
 description = "Convert one sample's .sra archives to paired FASTQ with fasterq-dump (upstream data_conversion_pair; one rule per sample so the merge consumes and deletes the reads immediately — bundling all dumps in one rule made the whole uncompressed read set coexist on disk and tripped fasterq-dump's disk-limit check on small volumes)"
 input = ["{config.metadata}"]
 output = ["sra/{sample}.dumped"]
-script = "scripts/dump_sra.py --metadata {config.metadata} --separator '{config.srr_separator}' --sample {sample}"
+script = "scripts/dump_sra.py --metadata \"{config.metadata}\" --separator '{config.srr_separator}' --sample \"{sample}\""
 environment = { conda = "envs/download.yaml" }
 depends_on = ["get_sra"]
 # fasterq-dump on a full sample takes ~15-30 min; the bound catches
@@ -207,7 +207,7 @@ input = ["{config.metadata}"]
 output = ["00_raw_data/{sample}_R1.fq"]
 temp_output = ["00_raw_data/{sample}_R1.fq"]
 when = "wildcard.paired == 'PAIRED'"
-script = "scripts/merge_reads.py --metadata {config.metadata} --separator '{config.srr_separator}' --sample {sample} --read 1 --output {output[0]}"
+script = "scripts/merge_reads.py --metadata \"{config.metadata}\" --separator '{config.srr_separator}' --sample \"{sample}\" --read 1 --output \"{output[0]}\""
 # Recovery may invoke fasterq-dump when a dump marker exists with missing
 # FASTQs, so merge rules use the download env (python/pandas + sra-tools),
 # not count; recovery is serialized sample-wide and keeps the marker until
@@ -232,7 +232,7 @@ input = ["{config.metadata}"]
 output = ["00_raw_data/{sample}_R2.fq"]
 temp_output = ["00_raw_data/{sample}_R2.fq"]
 when = "wildcard.paired == 'PAIRED'"
-script = "scripts/merge_reads.py --metadata {config.metadata} --separator '{config.srr_separator}' --sample {sample} --read 2 --output {output[0]}"
+script = "scripts/merge_reads.py --metadata \"{config.metadata}\" --separator '{config.srr_separator}' --sample \"{sample}\" --read 2 --output \"{output[0]}\""
 # fasterq-dump recovery needs sra-tools; see merge_R1_data.
 environment = { conda = "envs/download.yaml" }
 depends_on = ["get_sra", "sra_dump"]
@@ -248,7 +248,7 @@ input = ["{config.metadata}"]
 output = ["00_raw_data/{sample}.fq"]
 temp_output = ["00_raw_data/{sample}.fq"]
 when = "wildcard.paired == 'SINGLE'"
-script = "scripts/merge_reads.py --metadata {config.metadata} --separator '{config.srr_separator}' --sample {sample} --read 0 --output {output[0]}"
+script = "scripts/merge_reads.py --metadata \"{config.metadata}\" --separator '{config.srr_separator}' --sample \"{sample}\" --read 0 --output \"{output[0]}\""
 # fasterq-dump recovery needs sra-tools; see merge_R1_data.
 environment = { conda = "envs/download.yaml" }
 # Same producer->consumer ordering as the paired merges: the single-end
@@ -516,7 +516,19 @@ expand_inputs = [
     { pattern = "02_read_align/{sample}_ReadsPerGene.out.tab", variables = { sample = "config.samples_list" } }
 ]
 output = ["03_merged_counts/{config.db_id}.tsv"]
-script = "scripts/combine_count.py --counts {input} --metadata {config.metadata} --output {output[0]}"
+# Count paths vary with the sample list and may contain whitespace, so a raw
+# `{input}` placeholder would word-split them. Pass the engine-injected
+# comma-separated config.samples_list and counts directory as single quoted
+# arguments; combine_count.py derives the same per-sample paths in Python.
+# The declare-time expand_inputs list above remains the DAG/freshness edge.
+shell = """
+set -eu
+python scripts/combine_count.py \
+    --counts-dir 02_read_align \
+    --samples-list "{config.samples_list}" \
+    --metadata "{config.metadata}" \
+    --output "{output[0]}"
+"""
 environment = { conda = "envs/count.yaml" }
 priority = 35
 
