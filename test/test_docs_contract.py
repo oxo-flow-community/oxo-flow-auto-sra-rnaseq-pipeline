@@ -222,6 +222,54 @@ class ReadmeStaticContractTests(unittest.TestCase):
             self.assertIn("MCF7", content, fixture)
             self.assertTrue("ARID1A" in content or "TP53" in content, fixture)
 
+    def test_metadata_table_documents_batch_required_columns(self):
+        """scripts/run_batch.py validate_metadata_file rejects a metadata file
+        missing any of its required columns before any run starts, so the
+        README metadata table must document every required column (the
+        historical table omitted `GSE`, which is batch-mode required)."""
+        batch = (support.ROOT / "scripts" / "run_batch.py").read_text(encoding="utf-8")
+        match = re.search(r"required_columns\s*=\s*\[([^\]]*)\]", batch)
+        self.assertIsNotNone(match, "run_batch.py required_columns list not found")
+        required = re.findall(r"'([^']+)'", match.group(1))
+        self.assertTrue(required, "empty required_columns list in run_batch.py")
+        for col in required:
+            self.assertIn(
+                f"| `{col}` |", self.readme,
+                f"README metadata table omits column {col} required by run_batch.py",
+            )
+
+        def omits_gse_row(readme_text):
+            return "| `GSE` |" not in readme_text
+
+        self.assertTrue(omits_gse_row(
+            "| `GSM` | sample fan-out |\n| `SRR` | get_sra |\n"
+            "| `paired` | routing |\n| `group` | DESeq2 design |\n"
+        ), "detector must flag a table without the GSE row")
+        self.assertFalse(omits_gse_row(self.readme))
+
+    def test_password_file_wording_is_precise_about_argv(self):
+        """The rule shells pass --password-file "{config.sender_password_file}":
+        only the password contents are absent from config/argv, while the
+        0600 file's path is on the command line. The historical wording
+        claimed the file itself is never passed on the command line."""
+        self.assertNotIn("never passed on the command line", self.readme)
+        self.assertIn("--password-file", self.readme)
+        self.assertIn("contents are never in config or on a command line", self.readme)
+        for wf in ("main.oxoflow", "main_encode.oxoflow"):
+            wf_text = (support.ROOT / wf).read_text(encoding="utf-8")
+            self.assertIn(
+                '--password-file "{config.sender_password_file}"', wf_text, wf,
+            )
+
+        def claims_file_never_on_argv(joined):
+            return "never passed on the command line" in joined
+
+        self.assertTrue(claims_file_never_on_argv(
+            "`sender_password_file` is a host-side `0600` file "
+            "(never passed on the command line)"
+        ), "detector must flag the historical wording")
+        self.assertFalse(claims_file_never_on_argv(self.readme))
+
     def test_env_specs_have_no_internal_diagnostics(self):
         def internal_jargon(text):
             lowered = text.lower()
