@@ -8,8 +8,9 @@
 
 [![CI](https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipeline/actions/workflows/ci.yml)
 
-> ⇄ Official port of [`xuzhougeng/auto_sra_rnaseq_pipeline`](https://github.com/xuzhougeng/auto_sra_rnaseq_pipeline) @ `923b9e9`
-> — same tools, same versions, same commands. Part of the
+> ⇄ Port of [`xuzhougeng/auto_sra_rnaseq_pipeline`](https://github.com/xuzhougeng/auto_sra_rnaseq_pipeline) @ `923b9e9`
+> — same tools and pinned versions; see the [Fidelity](#fidelity) table for the
+> documented deviations and fixes. Part of the
 > [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 Automated RNA-seq processing from locally downloaded SRA archives to
@@ -25,27 +26,41 @@ from your metadata table.
 
 ### 1. Install oxo-flow
 
-Requires **oxo-flow ≥ 0.15.0** (wildcard-scoped `when` predicates and
-sample-group metadata are used for the single-end routing). The workflow
-runs on older engines too — unknown `[workflow]` keys are ignored — but
-the failure-email hook below only fires on **oxo-flow ≥ 0.17.0**. Release
-binary (recommended):
+Tested with **oxo-flow v0.38.0**, which is pinned (versioned asset + SHA-256)
+in CI and in the install command below; both entry points declare
+`min_version = 0.38.0`. Single-end routing uses wildcard-scoped `when`
+predicates and sample-group metadata that require >= 0.15.0; older engines
+are not supported for this port. The optional success email is sent in-rule
+by `scripts/send_mail.py` (Python stdlib SMTP); the upstream failure-email
+hook is not declared (see [Cluster mode](#cluster-mode) and Fidelity).
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
-  https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
+  https://github.com/Traitome/oxo-flow/releases/download/v0.38.0/oxo-flow-v0.38.0-x86_64-unknown-linux-gnu.tar.gz
+echo "a8896481d03e1145925c1c3b58676ca8a3015d6ee657ff661d0b9ce9180cd84e  oxo-flow.tar.gz" | sha256sum -c -
 tar xzf oxo-flow.tar.gz
 sudo mv oxo-flow /usr/local/bin/
+oxo-flow --version   # expect 0.38.0
 ```
 
 Alternative: `conda install -c bioconda oxo-flow-cli` (the bioconda package
-may lag behind releases; other platform binaries are on the releases page).
+may lag behind releases; verify `oxo-flow --version` is >= 0.38.0; other
+platform binaries are on the releases page).
 
 ### 2. Get this workflow
 
 ```bash
 git clone https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipeline.git
+cd oxo-flow-auto-sra-rnaseq-pipeline
 ```
+
+Run the commands from the repository root. `metadata`, `sra_data_path`,
+`index`, `GTF` and all numbered output folders (`00_raw_data/` ...
+`05_DGE_analysis/`, `log/`, `benchmark/`) are relative to the working
+directory by default, so outputs land in the working directory under those
+numbered folders. To run from elsewhere, invoke the workflow by absolute path
+and pass absolute paths for `metadata`, `sra_data_path`, `index`, `GTF` (and
+`--workdir` / `-d` for the checkpoint directory).
 
 ### 3. Requirements
 
@@ -55,51 +70,145 @@ git clone https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipelin
   human GRCh38 value `2913022398` used by `bamCoverage`; override it for
   non-human references. `main_encode.oxoflow` ships with GRCh38 paths as
   placeholders — replace both with an index/GTF **matching your metadata's
-  organism** before running (the bundled fixtures are yeast, so a live
-  ENCODE test needs the config edited accordingly; DGE additionally
-  expects Ensembl ENSG gene IDs — see the Fidelity table).
-- **Input data**: pre-downloaded SRA archives at
-  `<sra_data_path>/<SRR>/<SRR>.sra` (default `sra/…`), and a metadata TSV
-  (one row per sample) with the columns:
-  `Dataset GSE GSM gene method celline group group_name type platform SRR paired`.
-  Multiple SRR runs per sample are comma-joined in the `SRR` column
-  (separator configurable via `srr_separator`; it is single-quoted on
-  script command lines so shell metacharacters such as `;` and `|` pass
-  through literally). The `group` column holds the DESeq2 design groups
-  (`treat` / `control`).
+  organism** before running (the bundled test fixtures are yeast, so a live
+  ENCODE test needs the config edited accordingly; DGE additionally expects
+  Ensembl `ENSG` gene IDs — see the Fidelity table).
+- **Input data**:
+  - Pre-downloaded SRA archives at `<sra_data_path>/<SRR>/<SRR>.sra`
+    (default `sra/<SRR>/<SRR>.sra`). The repository ships example metadata
+    only — **no `.sra` archives** — so download/stage the real archives for
+    the SRRs in your metadata before a real run.
+  - A tab-separated metadata file (one row per sample) with the columns
+    **required by the scripts**:
+
+    | Column | Required by | Meaning |
+    |---|---|---|
+    | `GSM` | sample fan-out, merges, count matrix, DGE | Sample ID; must match `[[sample_groups]]` samples and is used as the expression-matrix column name. |
+    | `SRR` | `get_sra`, `sra_dump`, merges | SRA run accession(s); join multiple runs for one sample with `srr_separator` (default `,`). |
+    | `paired` | routing and merge checks | `PAIRED` or `SINGLE`; must match the sample group (`cohort` = PAIRED, `single` = SINGLE). |
+    | `group` | DESeq2 design | Experimental group; the DESeq2 contrast is `treat` vs `control`, so both values must be present. |
+
+    Upstream metadata has these 12 columns:
+    `Dataset GSE GSM gene method celline group group_name type platform SRR paired`.
+    Extra columns are carried into the DGE metadata table. Example row
+    (tab-separated):
+
+    ```text
+    Dataset	GSE	GSM	gene	method	celline	group	group_name	type	platform	SRR	paired
+    D21122_ARID1A	GSE140186	GSM4156339	ARID1A	ko	MCF7	treat	Sample_MCF7_sg1_SMARCB1_1	SRA	GPL11154	SRR10425939	PAIRED
+    ```
+
+    Two runs for one sample are joined in `SRR` as `SRR10425939,SRR10425940`
+    (or with your chosen `srr_separator`). The shipped default metadata is
+    `test/fixtures/metadata/D21122_6sample.txt` (`db_id = "D21122_6sample"`).
 - **Compute**: up to 20 threads / 10 GB per rule (`align_and_count`), at
   most 2 concurrent STAR alignments (`limit_align = { max = 2 }`, 1 unit
   per align rule), 8 threads (`data_clean_pair`), 10 (`bamtobw`), 4
-  (`build_bam_index`).
+  (`build_bam_index`); `align_and_count` has a 24 h time limit and
+  `sra_dump` 1 h. Total memory/threads are bounded by the per-rule values
+  and the resource-group caps.
 - **Tools**: conda environments with pinned versions — see `envs/`
   (`align`, `preprocess`, `download`, `count`, `deseq2`). oxo-flow sets up
-  each environment automatically on first run. `sra_dump` and the three
-  merge rules run in the `download` env because merge resume recovery may
-  invoke `fasterq-dump`; `get_sra` and `combine_count` use `count`.
+  each environment automatically on first run, so `conda` or `mamba` must be
+  available. `sra_dump` and the three merge rules run in the `download` env
+  because merge resume recovery may invoke `fasterq-dump`; `get_sra` and
+  `combine_count` use `count`.
 
 ## Usage
 
+### Bundled example (fetch .sra archives first)
+
 ```bash
-# 1. Place your metadata at <metadata> (default test/fixtures/metadata/D21122_6sample.txt)
-#    and your .sra files at <sra_data_path>/<SRR>/<SRR>.sra (default sra/<SRR>/<SRR>.sra)
-# 2. Edit main.oxoflow:
-#    - [[sample_groups]] samples  — keep in sync with the GSM column of your metadata
-#    - [config] metadata / db_id  — metadata TSV path and its file stem
-#                                   (shipped default: test/fixtures/metadata/D21122_6sample.txt
-#                                   with db_id = "D21122_6sample")
-#    - [config] index / GTF       — your STAR index directory and GTF
-# 3. Preview the plan
+# 1. Download/stage the archives referenced by the shipped metadata:
+#    sra/<SRR>/<SRR>.sra for each SRR in test/fixtures/metadata/D21122_6sample.txt
+# 2. Validate and preview, then run from the repository root:
+oxo-flow validate main.oxoflow
 oxo-flow dry-run main.oxoflow
-# 4. Run
 oxo-flow run main.oxoflow -j 8
 ```
 
-Results: merged count matrix `03_merged_counts/<DB_ID>.tsv`, bigWig tracks
-`04_bigwig/<sample>.bw`, DESeq2 results `05_DGE_analysis/<DB_ID>.Rds`
-(exprSet + metadata + ashr-shrunk diffResults). Intermediates
-(`00_raw_data`, `01_clean_data`, `02_read_align`) are cleaned up when the
-run finishes, as in the upstream workflow (`DGE_analysis` depends on every
-`bamtobw` and `build_bam_index` instance before deleting `02_read_align`).
+### Running on your own data
+
+```bash
+# 1. Stage archives at <sra_data_path>/<SRR>/<SRR>.sra (e.g. sra/SRR123/SRR123.sra).
+# 2. Put a metadata TSV at metadata/my_cohort.txt (schema and example above).
+#    Keep db_id equal to the metadata file stem: my_cohort.txt -> db_id = "my_cohort".
+# 3. Edit main.oxoflow [config]: metadata, db_id, sra_data_path, index, GTF,
+#    effective_genome_size (and any other keys in the table below).
+# 4. Edit [[sample_groups]] in main.oxoflow to list your metadata GSM values:
+#      [[sample_groups]]
+#      name = "cohort"
+#      samples = ["GSM4156339", "GSM4156340"]
+#      metadata = { paired = "PAIRED" }
+#    Put SINGLE samples in the "single" group (metadata = { paired = "SINGLE" }).
+# 5. Validate, preview and run (scalar keys can also be overridden on the CLI):
+oxo-flow validate main.oxoflow
+oxo-flow dry-run main.oxoflow
+oxo-flow run main.oxoflow -j 8
+```
+
+The same overrides can be passed without editing paths, for example:
+`oxo-flow run main.oxoflow metadata=metadata/my_cohort.txt db_id=my_cohort sra_data_path=/data/sra index=/data/GRCh38/STAR GTF=/data/GRCh38/genes.gtf -j 8`.
+`[[sample_groups]]` samples are a structural part of the workflow and must be
+edited in `main.oxoflow`.
+
+### Configuration defaults and units
+
+`main.oxoflow` `[config]` (the ENCODE entry point `main_encode.oxoflow` has
+the reference/common/email keys; it has no `sra_data_path`, `srr_separator`,
+`bark`, or `feishu`):
+
+| Key | Default | Meaning / unit |
+|---|---|---|
+| `index` | `/data/reference/genome/GRCh38/STAR` | STAR index directory (human placeholder; replace for your reference). |
+| `GTF` | `/data/reference/genome/GRCh38/Homo_sapiens.GRCh38.95.sort.gtf` | GTF matching the STAR index and annotation (replace for your reference). |
+| `effective_genome_size` | `"2913022398"` | Effective genome size in **bp** for `bamCoverage --normalizeUsing BPM` (human GRCh38; override for other genomes). |
+| `metadata` | `test/fixtures/metadata/D21122_6sample.txt` | Tab-separated metadata TSV path. |
+| `sra_data_path` | `sra` | Directory holding pre-downloaded archives at `<SRR>/<SRR>.sra`. |
+| `srr_separator` | `,` | Separator for multiple SRRs in the `SRR` column (single-quoted on command lines, so characters such as `;` and `\|` work literally). |
+| `db_id` | `D21122_6sample` | Must equal the metadata file stem (`.txt` removed); names `03_merged_counts/{db_id}.tsv` and `05_DGE_analysis/{db_id}.Rds`. |
+| `mail` / `sender` / `sender_password_file` / `mail_to` | `false` / `""` / `""` / `""` | Optional success email; `sender_password_file` is a host-side `0600` file (never passed on the command line). |
+| `bark` / `bark_api` / `feishu` / `feishu_api` | `false` / `""` / `false` / `""` | Optional batch-runner notifications (`scripts/run_batch.py`). |
+| `[defaults] threads` | `1` | Per-rule default; specific rules override (fastp 8, bamtobw 10, build_bam_index 4, STAR 20). |
+| `[resource_groups] limit_merge`, `limit_dump`, `limit_align` | `max = 2` each | Maximum concurrent merge / `sra_dump` / STAR alignment instances (each rule claims 1 unit). |
+| STAR resources | `threads = 20`, `memory = "10G"`, `time_limit = "24h"` | Per-alignment limits (`sra_dump` has `time_limit = "1h"`). |
+
+### Outputs
+
+Run from the repository root; relative paths below are under the working
+directory:
+
+```text
+00_raw_data/                      merged raw FASTQ from all SRRs (temporary; consumed by fastp)
+01_clean_data/                    fastp-trimmed FASTQ (temporary; consumed by STAR)
+02_read_align/                    STAR BAM + .bai and *_ReadsPerGene.out.tab (removed after a successful DGE; kept on DGE failure)
+03_merged_counts/{db_id}.tsv      merged gene-count matrix across samples
+04_bigwig/{sample}.bw             BPM-normalized bigWig signal tracks
+05_DGE_analysis/{db_id}.Rds       R object: exprSet + metadata + diffResults (DESeq2 + ashr)
+log/{sample}_fastp.log|.json|.html
+log/{sample}_Log.final.out        STAR alignment summary log
+benchmark/STAR/{sample}.tsv       STAR benchmark timing
+```
+
+`03_merged_counts/{db_id}.tsv` and `05_DGE_analysis/{db_id}.Rds` are the main
+results; `04_bigwig/*.bw` are for genome-browser inspection. `00_raw_data/`,
+`01_clean_data/` and `02_read_align/` are intermediates and do not survive a
+fully successful run. Optional success email is best-effort when `mail=true`.
+
+### Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `get_sra` / `sra_dump` reports a missing SRA file | Stage every SRR from the metadata at `<sra_data_path>/<SRR>/<SRR>.sra`; multi-SRR rows must use `srr_separator`. |
+| `combine_count` exits with a `db_id mismatch` error | Set `db_id` to the metadata file name stem without `.txt` (e.g. `my_cohort.txt` -> `my_cohort`). |
+| Samples are missing from the plan or `merge_reads.py` says an active sample is not in the manifest | `[[sample_groups]]` `samples` must exactly match the metadata `GSM` column (not `group_name`). |
+| `merge_reads.py` / `sra_dump.py` reports a `paired`/group mismatch | Metadata `paired` must be `PAIRED` or `SINGLE`; put PAIRED samples in the `cohort` group and SINGLE samples in the `single` group. |
+| STAR/fastp fails to find the index/GTF or `genomeGenerate` fails | Set `index`/`GTF` to matching paths; the shipped defaults are GRCh38 placeholders. For small/non-human genomes `effective_genome_size` must also be set; the STAR index builder scales `--genomeSAindexNbases` automatically. |
+| DGE fails with `ENSG filter kept 0 of ...` | `DESeq2_diff.R` expects human Ensembl `ENSG` gene IDs from your GTF/index. Use a matching human annotation, or adapt/remove the ENSG filter for another organism. |
+| DGE fails on the design/contrast | The metadata `group` column must contain both `treat` and `control` values (the contrast is `treat` vs `control`). |
+| ENCODE run cannot find FASTQ input or reports `.fastq.gz.fastq.gz` | `R1_file_accession`/`R2_file_accession` must be bare stems (no `.fastq.gz` suffix); place `00_raw_data/<accession>.fastq.gz`, leave `R2_file_accession` empty for `single-ended`. |
+| Conda environment creation or tool not found | Keep `conda` or `mamba` on `PATH`; environments are created from the pinned `envs/*.yaml` specs on first run. |
+| Success email not sent | Check `mail=true`, `sender`, `mail_to`, and a `0600` `sender_password_file` containing only the password; SMTP/network failures are best-effort and reported without the secret. |
 
 ### Optional success email (no secrets in config or argv)
 
@@ -128,24 +237,28 @@ with real ones).
 ### ENCODE entry point (main_encode.oxoflow)
 
 For ENCODE-style metadata (pre-downloaded FASTQs; columns `sample`,
-`R1_file_accession`, `R2_file_accession`, `runtype` …), use the second
-entry point:
+`R1_file_accession`, `R2_file_accession`, `runtype` …):
+
+1. Place pre-downloaded FASTQs at `00_raw_data/<accession>.fastq.gz`. The
+   `R1_file_accession`/`R2_file_accession` values must be **bare file stems
+   without the `.fastq.gz` suffix** — `scripts/clean_encode.py` looks for
+   `00_raw_data/<accession>.fastq.gz` and appends the extension itself (a
+   value like `DRR392088_1.fastq.gz` fails with
+   `input FASTQ not found: 00_raw_data/DRR392088_1.fastq.gz.fastq.gz`).
+   Leave `R2_file_accession` empty for single-ended rows. The shipped
+   `test/fixtures/metadata/ENCODE_example.txt` uses placeholder accessions.
+2. Edit `main_encode.oxoflow`: set `[config]` `metadata`, `db_id` (metadata
+   file stem), `index`, `GTF` and `effective_genome_size`; keep its
+   `[[sample_groups]]` (`paired`/`single`) in sync with the metadata `sample`
+   and `runtype` columns (`paired-ended` in `paired`, `single-ended` in
+   `single`).
+3. Validate and run the second entry point:
 
 ```bash
+oxo-flow validate main_encode.oxoflow
+oxo-flow dry-run main_encode.oxoflow
 oxo-flow run main_encode.oxoflow -j 8
 ```
-
-Keep its `[[sample_groups]]` (`paired`/`single`) in sync with the
-metadata `sample` and `runtype` columns.
-Keep its `[[sample_groups]]` (`paired`/`single`) in sync with the
-metadata `sample` and `runtype` columns.
-
-The `R1_file_accession`/`R2_file_accession` values must be **bare file
-stems without the `.fastq.gz` suffix** — `scripts/clean_encode.py` looks
-for `00_raw_data/<accession>.fastq.gz` and appends the extension itself
-(a value like `DRR392088_1.fastq.gz` fails with
-`input FASTQ not found: 00_raw_data/DRR392088_1.fastq.gz.fastq.gz`).
-Leave `R2_file_accession` empty for single-ended rows.
 
 ### Batch mode (upstream run.py)
 
@@ -168,7 +281,7 @@ so the slurm backend submits every rule as a scheduler job. Inputs and
 outputs of the access/conversion/merge rules (`get_sra`, `sra_dump`,
 `merge_R1_data`, `merge_R2_data`, `merge_data`) live on the shared workdir
 paths (the staged `.sra` references, symlinks, dumped and merged FASTQ), so
-they run on compute nodes like the rest of the workflow. Engine 0.36 also
+they run on compute nodes like the rest of the workflow. oxo-flow 0.36+
 rejects workflow/rule execution hooks (`on_error`, `on_success`, `pre_exec`)
 on the cluster path (Traitome/oxo-flow#1599), so the upstream onsuccess
 cleanup (`rm -rf 02_read_align`) and optional success email now run inside
@@ -190,8 +303,8 @@ supports cluster hooks.
 | merge_data | `merge_data` | coreutils `cat` (via python script) | Ported single-end branch: `scripts/merge_reads.py --read 0` consumes `sra/{SRR}.fastq` and writes `00_raw_data/{sample}.fq` atomically with sample-locked recovery, per-read marker completion, and dump-marker invalidation; runs in the download env; gated to SINGLE samples; same `limit_merge` cap. `--read 0` fails fast on a PAIRED sample (metadata `paired` column), matching upstream run.py's validation. |
 | data_clean_pair | `data_clean_pair` | fastp 1.3.6 | Same fastp flags (`-w`, `-i/-I`, `-o/-O`, `-j log/{sample}.json`, `-h log/{sample}.html`); stdout/stderr redirected POSIX-portably with `> log/{sample}_fastp.log 2>&1` (the upstream bash-only `&>` backgrounds fastp under dash), strict shell, stale outputs removed, partial outputs removed on failure, non-empty outputs asserted. Gated to PAIRED samples. Upstream does not pin fastp; resolved from bioconda on 2026-08-15. Threads 8 (upstream `fastp_threads` baked into `[rules.resources]`). |
 | data_clean_single | `data_clean_single` | fastp 1.3.6 | Ported single-end branch: same fastp flags minus `-I/-O` (`-i 00_raw_data/{sample}.fq -o 01_clean_data/{sample}.fq`), strict shell with stale/partial cleanup and portable log redirection, threads 8; gated to SINGLE samples. |
-| align_and_count | `align_and_count` | star 2.7.11b | Command byte-identical (flags, `--outFileNamePrefix`, `--limitBAMsortRAM $((10000 * 1000000))`, `--quantMode GeneCounts`, `--outTmpKeep None`, `mv …_Log.final.out` to log), wrapped in strict shell with stale/partial output cleanup and non-empty assertions. Threads 20 (upstream `star_threads` baked in); gated to PAIRED samples. Concurrency is capped at 2 concurrent STARs in both entry points (`limit_align = { max = 2 }`, 1 unit claimed per align rule; 2 × 20 threads fits a 64-core shared box). The attempt-based memory escalation lambda (`10000` first attempt, `60000*(attempt-1)` after) is not expressible — the port pins the first-attempt value (`resources.memory = "10G"`). star bumped 2.7.1a → 2.7.11b: the 2019-era binary stalls on modern hosts (live: 20h spin, zero progress). |
-| build_bam_index | `build_bam_index` | samtools 1.22 | `samtools index -@ 4 {input}` identical; strict shell clears a stale `.bai` first, removes it on failure, and asserts a non-empty index. samtools 1.22 pinned (1.24's htslib conflicts with star 2.7.11b; combo live-verified). |
+| align_and_count | `align_and_count` | star 2.7.11b | Command byte-identical (flags, `--outFileNamePrefix`, `--limitBAMsortRAM $((10000 * 1000000))`, `--quantMode GeneCounts`, `--outTmpKeep None`, `mv …_Log.final.out` to log), wrapped in strict shell with stale/partial output cleanup and non-empty assertions. Threads 20 (upstream `star_threads` baked in); gated to PAIRED samples. Concurrency is capped at 2 concurrent STARs in both entry points (`limit_align = { max = 2 }`, 1 unit claimed per align rule; 2 × 20 threads avoids oversubscribing a shared host). The attempt-based memory escalation lambda (`10000` first attempt, `60000*(attempt-1)` after) is not expressible — the port pins the first-attempt value (`resources.memory = "10G"`). star bumped 2.7.1a → 2.7.11b: the 2019-era binary can stall on modern hosts. |
+| build_bam_index | `build_bam_index` | samtools 1.22 | `samtools index -@ 4 {input}` identical; strict shell clears a stale `.bai` first, removes it on failure, and asserts a non-empty index. samtools 1.22 pinned (1.24's htslib conflicts with star 2.7.11b; tested together). |
 | bamtobw | `bamtobw` | deeptools 3.5.6 | Same arguments (`-p 10 --binSize 50 --effectiveGenomeSize <config> --normalizeUsing BPM -b … -o 04_bigwig/{sample}.bw`) with `--effectiveGenomeSize {config.effective_genome_size}`; default `2913022398` is the upstream human GRCh38 value, override for non-human references. Strict shell with stale/partial cleanup and non-empty assertion. Upstream does not pin deeptools; resolved from bioconda on 2026-08-15. |
 | combine_count | `combine_count` | python 3.11 + pandas 3.0.5 | run: block ported verbatim to `scripts/combine_count.py` (same merge order and column renaming); per-sample counts gathered via `expand_inputs` over the sample list (the DAG/freshness edge) and passed to the script as `--counts-dir 02_read_align --samples-list "{config.samples_list}"` inside a POSIX shell rule whose path placeholders are double-quoted, so metadata/SRA/output paths containing whitespace stay one argv element; the script also keeps `--counts` for direct callers. Adds a fail-fast check that `[config] db_id` matches the metadata file name (upstream derives DB_ID at load time). Upstream runs in the snakemake base env (`snakemake==8.16 pandas`); snakemake itself is not needed — oxo-flow is the orchestrator. |
 | DGE_analysis | `DGE_analysis` | R 4.3.2, DESeq2 1.42.0, ashr 2.2.63, data.table 1.17.8 | `scripts/DESeq2_diff.R` ported verbatim (design `~group`, contrast `treat`/`control`, `lfcShrink(type="ashr")`, saves exprSet + metadata + diffResults to the .Rds path). `depends_on = ["bamtobw", "build_bam_index"]` ensures every 02_read_align BAM consumer has finished before terminal cleanup. Strict shell clears a stale Rds, removes partial output on Rscript failure, and keeps 02_read_align if analysis fails. Env pins from the upstream Dockerfile (r432 env); r-data.table 1.17.8 pinned (1.18.4 requires r-base >= 4.4 and cannot solve with the pinned r-base 4.3.2); python added for the on_success mail hook. |
@@ -240,7 +353,7 @@ spaces. Recovery tests include an env-realistic harness (each merge rule runs wi
 PATH built from its declared conda env spec: `download` has `fasterq-dump`,
 `count` does not) and concurrent paired R1/R2 recovery through the sample
 lock. Engine integration runs when `oxo-flow` is available. CI installs the
-same pandas pin and runs the whole suite with the latest engine release.
+same pandas pin and runs the whole suite with the pinned engine release (v0.38.0).
 
 ## License
 
