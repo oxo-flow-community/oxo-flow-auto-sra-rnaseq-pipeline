@@ -43,9 +43,11 @@ sudo mv oxo-flow /usr/local/bin/
 oxo-flow --version   # expect 0.38.0
 ```
 
-Alternative: `conda install -c bioconda oxo-flow-cli` (the bioconda package
-may lag behind releases; verify `oxo-flow --version` is >= 0.38.0; other
-platform binaries are on the releases page).
+Alternative: `conda install -c bioconda oxo-flow-cli` — at the time of writing
+the bioconda package resolves to 0.37.0, below this workflow's
+`min_version = 0.38.0` floor, so use the pinned release binary above until
+0.38.0 is published on bioconda (verify `oxo-flow --version` is >= 0.38.0;
+other platform binaries are on the releases page).
 
 ### 2. Get this workflow
 
@@ -62,12 +64,14 @@ scripts and output folders (`00_raw_data/` ... `05_DGE_analysis/`, `log/`,
 `.oxo-flow/checkpoint.json` there.
 
 `-d DIR` / `--workdir DIR` changes the rule execution working directory and
-the output root: relative outputs land under `DIR` and the default checkpoint
-becomes `DIR/.oxo-flow/checkpoint.json` (relative workflow/script paths still
-resolve against the workflow file's directory). Use `--checkpoint PATH` to set
+the output root: relative config paths (`metadata`, `sra_data_path`, `index`,
+`GTF`) and relative outputs resolve against `DIR`, and the default checkpoint
+becomes `DIR/.oxo-flow/checkpoint.json`. Relative workflow/script paths still
+resolve against the workflow file's directory. Use `--checkpoint PATH` to set
 only the checkpoint path. To run from elsewhere, invoke the workflow by
 absolute path and pass absolute paths for `metadata`, `sra_data_path`,
-`index`, and `GTF` (or use `-d` to choose the output/execution directory).
+`index`, and `GTF` (or use `-d` to choose the output/execution directory and
+resolve relative config paths against it).
 
 ### 3. Requirements
 

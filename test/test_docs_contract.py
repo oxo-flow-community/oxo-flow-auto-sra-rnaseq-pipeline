@@ -192,6 +192,8 @@ class ReadmeStaticContractTests(unittest.TestCase):
         self.assertIn("workflow file's directory", self.readme)
         self.assertIn("changes the rule execution working directory and", self.readme)
         self.assertIn("the output root", self.readme)
+        self.assertIn("relative config paths", self.readme)
+        self.assertIn("resolve against `DIR`", self.readme)
         self.assertIn("`--checkpoint PATH`", self.readme)
         self.assertIn("only the checkpoint path", self.readme)
 
@@ -286,9 +288,37 @@ class ReadmeContractEngineTests(unittest.TestCase):
             f"sra_data_path={sra}", f"index={idx}", f"GTF={gtf}",
         ], cwd=self.tmp, env=self.env)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn(
-            f"oxo-flow run {support.ROOT / 'main.oxoflow'} -d {self.tmp} -j 8 metadata=",
+        # The dry-run suggestion derives --jobs width from the DAG and the
+        # runtime CPU count (8 on the macOS review host, 4 on GitHub's
+        # ubuntu-latest runner), so assert the stable flags-first shape with
+        # any positive integer width.
+        suggested = re.search(
+            r"To execute:\s+oxo-flow run "
+            + re.escape(str(support.ROOT / "main.oxoflow"))
+            + r" -d "
+            + re.escape(str(self.tmp))
+            + r" -j (\d+) metadata=",
             res.stdout + res.stderr,
+        )
+        self.assertIsNotNone(suggested, res.stdout[-2000:] + res.stderr[-2000:])
+        self.assertGreater(int(suggested.group(1)), 0)
+        # Mutation self-test: the historical literal -j 8 assertion would
+        # reject a 4-core CI suggestion, while this contract accepts it.
+        four_core = (
+            f"To execute:  oxo-flow run {support.ROOT / 'main.oxoflow'} "
+            f"-d {self.tmp} -j 4 metadata=test/fixtures/metadata/D21122_6sample.txt"
+        )
+        self.assertRegex(
+            four_core,
+            r"To execute:\s+oxo-flow run "
+            + re.escape(str(support.ROOT / "main.oxoflow"))
+            + r" -d "
+            + re.escape(str(self.tmp))
+            + r" -j \d+ metadata=",
+        )
+        self.assertNotIn(
+            f"oxo-flow run {support.ROOT / 'main.oxoflow'} -d {self.tmp} -j 8 metadata=",
+            four_core,
         )
 
     def test_workdir_default_dash_d_and_checkpoint_semantics(self):
@@ -344,6 +374,34 @@ class ReadmeContractEngineTests(unittest.TestCase):
         self.assertTrue(ckpt.is_file())
         self.assertTrue((wfdir / "out.txt").is_file())
         json.loads(ckpt.read_text(encoding="utf-8"))
+
+    def test_relative_config_paths_follow_default_and_dash_d_workdirs(self):
+        wfdir = self.tmp / "wfcfg"
+        wfdir.mkdir()
+        (wfdir / "data.txt").write_text("WF\n", encoding="utf-8")
+        outdir = self.tmp / "outcfg"
+        outdir.mkdir()
+        (outdir / "data.txt").write_text("OUT\n", encoding="utf-8")
+        wf = wfdir / "probe.oxoflow"
+        wf.write_text(
+            '[workflow]\nname = "probe"\n\n[config]\nmetadata = "data.txt"\n\n'
+            '[[rules]]\nname = "a"\noutput = ["got.txt"]\n'
+            'shell = "cat \\"{config.metadata}\\" > got.txt"\n',
+            encoding="utf-8",
+        )
+        base = [self.oxo, "run", str(wf), "--skip-env-setup", "--no-report-snapshot"]
+
+        # Default workdir: relative config paths resolve against the workflow dir.
+        res = support.run_cmd(base, cwd=self.tmp, env=self.env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual((wfdir / "got.txt").read_text(encoding="utf-8"), "WF\n")
+        self.assertFalse((self.tmp / "got.txt").exists())
+
+        # -d DIR: relative config paths and outputs follow the execution cwd DIR.
+        res = support.run_cmd(base[:4] + ["-d", str(outdir)] + base[4:] + ["--rerun"],
+                              cwd=self.tmp, env=self.env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual((outdir / "got.txt").read_text(encoding="utf-8"), "OUT\n")
 
 
 class BatchRunnerEngineTests(unittest.TestCase):
