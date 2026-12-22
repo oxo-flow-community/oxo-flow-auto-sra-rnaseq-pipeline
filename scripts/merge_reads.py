@@ -10,7 +10,7 @@ Concatenates the per-SRR FASTQ files of one sample in metadata order
 (sra/{srr}.fastq into 00_raw_data/{sample}.fq), the upstream merge_data
 rule.
 
-Resume safety (live-audit fix): the merged output is written to a temporary
+Resume safety: the merged output is written to a temporary
 file in the output directory, fsynced, and atomically renamed into place
 before any input is touched. Per-SRR FASTQs are deleted only after the
 rename, and per-read completion markers (sra/<sample>.merge<read>.done) let

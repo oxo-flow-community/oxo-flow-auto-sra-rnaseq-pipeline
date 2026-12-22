@@ -77,10 +77,16 @@
 #   no caller in either workflow).
 # - pigz_threads config key dropped: the upstream pigz pipe is commented
 #   out (merge rules use plain cat).
+# - oxo-flow 0.38.0 does not prune `temp_output` declarations (00_raw_data/
+#   and 01_clean_data/ intermediates persist after success; only 02_read_align
+#   is removed by DGE_analysis) and does not materialize wildcard `benchmark`
+#   paths; STAR timings are in the checkpoint `benchmarks` map. See README
+#   Outputs.
 
 [workflow]
 name = "oxo-flow-auto-sra-rnaseq-pipeline"
 version = "1.0.0"
+min_version = "0.38.0"  # tested with oxo-flow 0.38.0 (CI-pinned); single-end routing needs >= 0.15.0
 description = "SRA-powered RNA-seq from local .sra archives to differential expression: fasterq-dump, fastp trimming, STAR alignment with gene counts, bigWig signal tracks, merged count matrix, DESeq2 with ashr shrinkage — oxo-flow port of xuzhougeng/auto_sra_rnaseq_pipeline"
 author = "oxo-flow-community"
 # NOTE: the upstream failure-email hook (Snakemake onerror -> oxo-flow
@@ -157,17 +163,15 @@ metadata = { paired = "SINGLE" }
 
 # Upstream run.py caps concurrent merges at 2 (--resources limit_merge=2);
 # each merge rule claims 1 unit (upstream resources: limit_merge = 1).
-# Dumps are capped at 2 the same way (upstream limit_dump=2) — the
-# per-sample dump rules would otherwise all run at once and the six
-# uncompressed FASTQ sets (~27G per sample) coexist on disk, tripping
-# fasterq-dump's disk-limit check on small volumes (live: v18).
+# Dumps are capped at 2 the same way (upstream limit_dump=2) — running all
+# per-sample dump instances at once would stage many uncompressed FASTQ
+# sets simultaneously and can trip fasterq-dump's disk-limit check on
+# small volumes.
 [resource_groups]
 limit_merge = { max = 2 }
 limit_dump = { max = 2 }
-# 2 concurrent STARs (40 threads): the observed "thrash" was the broken
-# 2.7.1a binary, not the concurrency; full serialization would take
-# ~60h on a shared host at the measured 3.4M reads/h. 2 keeps the box
-# responsive while parallelizing the wall-clock.
+# 2 concurrent STARs (40 threads): full serialization would be much slower,
+# while 2 keeps a shared host responsive and still parallelizes the work.
 limit_align = { max = 2 }
 
 # ---------------------------------------------------------------------------
@@ -215,10 +219,9 @@ script = "scripts/merge_reads.py --metadata \"{config.metadata}\" --separator '{
 environment = { conda = "envs/download.yaml" }
 # The fastqs are discovered INSIDE the script via the metadata (no
 # static input edge to sra_dump) — without this the merge schedules as
-# soon as get_sra lands, holds limit_merge while polling 90 min, and
-# the dumps starve behind it in the FIFO queue (live: 5400s waits,
-# merge timeout failures). depends_on expands to all sra_dump
-# instances, restoring the real producer->consumer order.
+# soon as get_sra lands, holds limit_merge while waiting, and the dumps
+# starve behind it in the FIFO queue. depends_on expands to all sra_dump
+# instances, restoring the producer->consumer order.
 depends_on = ["get_sra", "sra_dump"]
 priority = 20
 
@@ -337,13 +340,10 @@ when = "wildcard.paired == 'PAIRED'"
 log = "log/{sample}_Log.final.out"
 benchmark = "benchmark/STAR/{sample}.tsv"
 environment = { conda = "envs/align.yaml" }
-# Wall-clock tripwire: a stalled STAR spins with no signal (live: 20h
-# at ~2% with the broken 2.7.1a). NOTE this is NOT stall detection —
-# a healthy-but-slow run also dies at the bound; the engine's
-# progress-based stall detection is the right long-term mechanism
-# (filed upstream). 24h: the measured ~3.4M reads/h on a shared
-# 20-thread host puts a full sample at ~10h, so the bound only trips
-# on true stalls.
+# Wall-clock tripwire: a stalled STAR would otherwise run with no
+# signal. Note this is a wall-clock bound, not progress-based stall
+# detection — a healthy-but-slow run also stops at the limit. 24h covers
+# a full sample on the default 20 threads.
 priority = 40
 
 shell = """
@@ -380,8 +380,8 @@ test -s "log/{sample}_Log.final.out"
 threads = 20  # upstream star_threads = 20
 memory = "10G"  # upstream resources.mem_mb first-attempt value (10000)
 # At most 2 concurrent STARs: each align rule claims 1 unit of the shared
-# limit_align group (max = 2 above); 2 x 20 threads = 40 threads fits a
-# shared 64-core box without oversubscribing the NFS BAM sort.
+# limit_align group (max = 2 above); 2 x 20 threads = 40 threads, avoiding
+# CPU oversubscription during BAM sort on a shared host.
 groups = { limit_align = 1 }
 time_limit = "24h"
 
@@ -434,8 +434,8 @@ test -s "log/{sample}_Log.final.out"
 threads = 20  # upstream star_threads = 20
 memory = "10G"  # upstream resources.mem_mb first-attempt value (10000)
 # At most 2 concurrent STARs: each align rule claims 1 unit of the shared
-# limit_align group (max = 2 above); 2 x 20 threads = 40 threads fits a
-# shared 64-core box without oversubscribing the NFS BAM sort.
+# limit_align group (max = 2 above); 2 x 20 threads = 40 threads, avoiding
+# CPU oversubscription during BAM sort on a shared host.
 groups = { limit_align = 1 }
 time_limit = "24h"
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Acceptance test for the oxo-flow-auto-sra-rnaseq-pipeline port.
 # Usage: bash test/run.sh            (uses ./main.oxoflow and ./main_encode.oxoflow)
-# Local: OXO=/Users/wsx/Documents/GitHub/oxo-community/bin/oxo-flow bash test/run.sh
+# Local: OXO=/path/to/oxo-flow bash test/run.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}

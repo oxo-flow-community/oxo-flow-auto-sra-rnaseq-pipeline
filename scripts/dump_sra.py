@@ -99,10 +99,9 @@ def _sample_srrs(metadata: str, separator: str, sample):
 def _run_fasterq_dump(srr: str, outdir: str) -> None:
     # Upstream shell: fasterq-dump sra/{wildcards.sra} -O sra. {wildcards.sra}
     # is the .sra FILE — get_sra stores each download under
-    # sra/<SRR>/<SRR>.sra. (Live: passing the sra/<SRR> directory made
-    # fasterq-dump exit 0 without writing anything; the marker was then
-    # written and the merge polled for 90 minutes for fastqs that never
-    # appeared — v17 run end exit=1.)
+    # sra/<SRR>/<SRR>.sra. Passing the sra/<SRR> directory instead makes
+    # fasterq-dump exit 0 without writing anything, after which the marker
+    # is written and downstream waits for FASTQs that never appear.
     sra_file = os.path.join("sra", srr, f"{srr}.sra")
     if not os.path.isfile(sra_file):
         raise FileNotFoundError(f"SRA archive not found: {sra_file}")

@@ -2,12 +2,14 @@ import gzip
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import support
@@ -427,6 +429,43 @@ class RunBatchConfigTests(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertIn("db_id=D1", runs[0])
         self.assertTrue(any(a.startswith("metadata=") and a.endswith("D1.txt") for a in runs[0]))
+
+    def test_run_oxoflow_flags_precede_overrides(self):
+        def flags_before_overrides(argv):
+            overrides = [
+                i for i, arg in enumerate(argv)
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", arg)
+            ]
+            if not overrides:
+                return False
+            first = min(overrides)
+            return all(
+                not arg.startswith("-")
+                for i, arg in enumerate(argv)
+                if i > first
+            )
+
+        fake = self._fake_oxo()
+        log = self.tmp / "argv.log"
+        env = {"FAKE_OXO_LOG": str(log), "PATH": os.environ.get("PATH", "")}
+        with mock.patch.dict(os.environ, env, clear=False):
+            ok, err = self.mod.run_oxoflow(
+                str(fake), "wf.oxoflow", "meta.txt", "meta", 4,
+                timeout=60, profile="slurm", root_dir=str(self.tmp),
+            )
+        self.assertTrue(ok, err)
+        calls = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        self.assertEqual(argv[:3], ["run", "wf.oxoflow", "-j"])
+        self.assertTrue(flags_before_overrides(argv), argv)
+        self.assertLess(argv.index("-j"), argv.index("metadata=meta.txt"))
+        self.assertLess(argv.index("--profile"), argv.index("metadata=meta.txt"))
+        self.assertLess(argv.index("--timeout"), argv.index("metadata=meta.txt"))
+        # Mutation self-test: the old order would fail the guard.
+        self.assertFalse(flags_before_overrides(
+            ["run", "wf.oxoflow", "metadata=m.txt", "db_id=m", "-j", "4", "-r", "3"]
+        ))
 
     def test_batch_cli_failed_task_exits_nonzero_and_moves_failed(self):
         workdir = self.tmp / "fail-work"

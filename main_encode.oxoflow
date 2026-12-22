@@ -59,10 +59,16 @@
 #   path rejects [workflow] on_error hooks (Traitome/oxo-flow#1599), so the
 #   optional failure email hook is not declared here (mail defaults false,
 #   as upstream). Restore it when the engine supports cluster hooks.
+# - oxo-flow 0.38.0 does not prune `temp_output` declarations (01_clean_data/
+#   intermediates persist after success; 00_raw_data/ holds the pre-downloaded
+#   input FASTQs; only 02_read_align is removed by DGE_analysis) and does not
+#   materialize wildcard `benchmark` paths; STAR timings are in the checkpoint
+#   `benchmarks` map. See README Outputs.
 
 [workflow]
 name = "oxo-flow-auto-sra-rnaseq-pipeline-encode"
 version = "1.0.0"
+min_version = "0.38.0"  # tested with oxo-flow 0.38.0 (CI-pinned); single-end routing needs >= 0.15.0
 description = "ENCODE-style RNA-seq from pre-downloaded FASTQ files to differential expression: fastp trimming, STAR alignment with gene counts, bigWig signal tracks, merged count matrix, DESeq2 with ashr shrinkage — oxo-flow port of xuzhougeng/auto_sra_rnaseq_pipeline Snakefile_ENCODE"
 author = "oxo-flow-community"
 # NOTE: the upstream failure-email hook (Snakemake onerror -> oxo-flow
@@ -123,9 +129,9 @@ samples = [
 ]
 metadata = { runtype = "single-ended" }
 
-# Same concurrency tuning as main.oxoflow: 2 concurrent STARs (40
-# threads) — full serialization would take ~60h on a shared host at the
-# measured 3.4M reads/h, 3+ thrash each other plus the BAM sort.
+# Same concurrency tuning as main.oxoflow: at most 2 concurrent STARs
+# (40 threads), avoiding CPU oversubscription during BAM sort on a
+# shared host.
 [resource_groups]
 limit_align = { max = 2 }
 
