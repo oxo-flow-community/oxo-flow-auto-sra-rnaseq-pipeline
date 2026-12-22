@@ -77,6 +77,11 @@
 #   no caller in either workflow).
 # - pigz_threads config key dropped: the upstream pigz pipe is commented
 #   out (merge rules use plain cat).
+# - oxo-flow 0.38.0 does not prune `temp_output` declarations (00_raw_data/
+#   and 01_clean_data/ intermediates persist after success; only 02_read_align
+#   is removed by DGE_analysis) and does not materialize wildcard `benchmark`
+#   paths; STAR timings are in the checkpoint `benchmarks` map. See README
+#   Outputs.
 
 [workflow]
 name = "oxo-flow-auto-sra-rnaseq-pipeline"

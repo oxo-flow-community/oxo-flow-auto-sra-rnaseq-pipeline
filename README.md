@@ -54,13 +54,20 @@ git clone https://github.com/oxo-flow-community/oxo-flow-auto-sra-rnaseq-pipelin
 cd oxo-flow-auto-sra-rnaseq-pipeline
 ```
 
-Run the commands from the repository root. `metadata`, `sra_data_path`,
-`index`, `GTF` and all numbered output folders (`00_raw_data/` ...
-`05_DGE_analysis/`, `log/`, `benchmark/`) are relative to the working
-directory by default, so outputs land in the working directory under those
-numbered folders. To run from elsewhere, invoke the workflow by absolute path
-and pass absolute paths for `metadata`, `sra_data_path`, `index`, `GTF` (and
-`--workdir` / `-d` for the checkpoint directory).
+The default working directory is the directory containing the workflow file
+(`main.oxoflow` / `main_encode.oxoflow`), not the shell's current directory.
+Relative config paths (`metadata`, `sra_data_path`, `index`, `GTF`), rule
+scripts and output folders (`00_raw_data/` ... `05_DGE_analysis/`, `log/`,
+`benchmark/`) resolve against that directory, and the default checkpoint is
+`.oxo-flow/checkpoint.json` there.
+
+`-d DIR` / `--workdir DIR` changes the rule execution working directory and
+the output root: relative outputs land under `DIR` and the default checkpoint
+becomes `DIR/.oxo-flow/checkpoint.json` (relative workflow/script paths still
+resolve against the workflow file's directory). Use `--checkpoint PATH` to set
+only the checkpoint path. To run from elsewhere, invoke the workflow by
+absolute path and pass absolute paths for `metadata`, `sra_data_path`,
+`index`, and `GTF` (or use `-d` to choose the output/execution directory).
 
 ### 3. Requirements
 
@@ -70,9 +77,10 @@ and pass absolute paths for `metadata`, `sra_data_path`, `index`, `GTF` (and
   human GRCh38 value `2913022398` used by `bamCoverage`; override it for
   non-human references. `main_encode.oxoflow` ships with GRCh38 paths as
   placeholders — replace both with an index/GTF **matching your metadata's
-  organism** before running (the bundled test fixtures are yeast, so a live
-  ENCODE test needs the config edited accordingly; DGE additionally expects
-  Ensembl `ENSG` gene IDs — see the Fidelity table).
+  organism** before running (the bundled metadata fixtures are human MCF7
+  entries — `ARID1A`/`TP53` — with example accessions and no reads). DGE
+  additionally expects Ensembl `ENSG` gene IDs (`scripts/DESeq2_diff.R`); see
+  Troubleshooting for non-human references.
 - **Input data**:
   - Pre-downloaded SRA archives at `<sra_data_path>/<SRR>/<SRR>.sra`
     (default `sra/<SRR>/<SRR>.sra`). The repository ships example metadata
@@ -148,9 +156,11 @@ oxo-flow run main.oxoflow -j 8
 ```
 
 The same overrides can be passed without editing paths, for example:
-`oxo-flow run main.oxoflow metadata=metadata/my_cohort.txt db_id=my_cohort sra_data_path=/data/sra index=/data/GRCh38/STAR GTF=/data/GRCh38/genes.gtf -j 8`.
-`[[sample_groups]]` samples are a structural part of the workflow and must be
-edited in `main.oxoflow`.
+`oxo-flow run main.oxoflow -j 8 metadata=metadata/my_cohort.txt db_id=my_cohort sra_data_path=/data/sra index=/data/GRCh38/STAR GTF=/data/GRCh38/genes.gtf`.
+Command flags such as `-j`, `-d` and `--profile` must come **before** the
+`KEY=VALUE` overrides (oxo-flow 0.38.0 rejects a flag placed after a positional
+override). `[[sample_groups]]` samples are a structural part of the workflow
+and must be edited in `main.oxoflow`.
 
 ### Configuration defaults and units
 
@@ -175,25 +185,38 @@ the reference/common/email keys; it has no `sra_data_path`, `srr_separator`,
 
 ### Outputs
 
-Run from the repository root; relative paths below are under the working
-directory:
+By default outputs are written under the workflow file's directory (the
+default working directory); `-d` / `--workdir` writes them under that
+directory instead. Relative paths below are under that working directory:
 
 ```text
-00_raw_data/                      merged raw FASTQ from all SRRs (temporary; consumed by fastp)
-01_clean_data/                    fastp-trimmed FASTQ (temporary; consumed by STAR)
-02_read_align/                    STAR BAM + .bai and *_ReadsPerGene.out.tab (removed after a successful DGE; kept on DGE failure)
+00_raw_data/                      merged raw FASTQ from all SRRs (persists after success; ENCODE input FASTQs also live here)
+01_clean_data/                    fastp-trimmed FASTQ (persists after success)
+02_read_align/                    STAR BAM + .bai and *_ReadsPerGene.out.tab (removed automatically after a successful DGE; kept on DGE failure)
 03_merged_counts/{db_id}.tsv      merged gene-count matrix across samples
 04_bigwig/{sample}.bw             BPM-normalized bigWig signal tracks
 05_DGE_analysis/{db_id}.Rds       R object: exprSet + metadata + diffResults (DESeq2 + ashr)
 log/{sample}_fastp.log|.json|.html
 log/{sample}_Log.final.out        STAR alignment summary log
-benchmark/STAR/{sample}.tsv       STAR benchmark timing
+benchmark/STAR/                   created by STAR rules; empty with oxo-flow 0.38.0 (timings are in .oxo-flow/checkpoint.json)
+.oxo-flow/checkpoint.json         checkpoint, including per-rule benchmarks timings
 ```
 
 `03_merged_counts/{db_id}.tsv` and `05_DGE_analysis/{db_id}.Rds` are the main
-results; `04_bigwig/*.bw` are for genome-browser inspection. `00_raw_data/`,
-`01_clean_data/` and `02_read_align/` are intermediates and do not survive a
-fully successful run. Optional success email is best-effort when `mail=true`.
+results; `04_bigwig/*.bw` are for genome-browser inspection. Among the numbered
+output directories, only `02_read_align/` is removed automatically after a
+successful `DGE_analysis` (it is kept on DGE failure). `00_raw_data/` and
+`01_clean_data/` are intermediates but **persist after a successful run** with
+oxo-flow 0.38.0 — the workflow's `temp_output` declarations are not pruned by
+this engine — so remove them manually if disk space matters. For the ENCODE
+entry point, `00_raw_data/` also holds your pre-downloaded input FASTQs and is
+never removed.
+
+STAR rule timings are recorded in the checkpoint under `benchmarks`
+(`wall_time_secs`, `max_memory_mb`). oxo-flow 0.38.0 does not materialize
+files for wildcard `benchmark = "benchmark/STAR/{sample}.tsv"` paths, so no
+per-sample benchmark TSV is written there. Optional success email is
+best-effort when `mail=true`.
 
 ### Troubleshooting
 
@@ -201,9 +224,9 @@ fully successful run. Optional success email is best-effort when `mail=true`.
 |---|---|
 | `get_sra` / `sra_dump` reports a missing SRA file | Stage every SRR from the metadata at `<sra_data_path>/<SRR>/<SRR>.sra`; multi-SRR rows must use `srr_separator`. |
 | `combine_count` exits with a `db_id mismatch` error | Set `db_id` to the metadata file name stem without `.txt` (e.g. `my_cohort.txt` -> `my_cohort`). |
-| Samples are missing from the plan or `merge_reads.py` says an active sample is not in the manifest | `[[sample_groups]]` `samples` must exactly match the metadata `GSM` column (not `group_name`). |
-| `merge_reads.py` / `sra_dump.py` reports a `paired`/group mismatch | Metadata `paired` must be `PAIRED` or `SINGLE`; put PAIRED samples in the `cohort` group and SINGLE samples in the `single` group. |
-| STAR/fastp fails to find the index/GTF or `genomeGenerate` fails | Set `index`/`GTF` to matching paths; the shipped defaults are GRCh38 placeholders. For small/non-human genomes `effective_genome_size` must also be set; the STAR index builder scales `--genomeSAindexNbases` automatically. |
+| Samples are missing from the plan or `merge_reads.py`/`dump_sra.py` reports `sample <sample> not found in metadata` | `[[sample_groups]]` `samples` must exactly match the metadata `GSM` column (not `group_name`). |
+| `merge_reads.py` reports a `paired`/group mismatch (or `dump_sra.py` recovery rejects `paired` metadata) | Metadata `paired` must be `PAIRED` or `SINGLE`; put PAIRED samples in the `cohort` group and SINGLE samples in the `single` group. |
+| STAR fails to find or read the genome index/GTF | Set `index`/`GTF` to matching paths; the shipped defaults are GRCh38 placeholders. The workflow requires a **pre-built** STAR index and does not run `genomeGenerate` or build/scale an index for you. Build the index separately (e.g. `STAR --runMode genomeGenerate ...`, choosing `--genomeSAindexNbases` for small genomes) from the matching GTF/FASTA, and for non-human genomes also set `effective_genome_size`. |
 | DGE fails with `ENSG filter kept 0 of ...` | `DESeq2_diff.R` expects human Ensembl `ENSG` gene IDs from your GTF/index. Use a matching human annotation, or adapt/remove the ENSG filter for another organism. |
 | DGE fails on the design/contrast | The metadata `group` column must contain both `treat` and `control` values (the contrast is `treat` vs `control`). |
 | ENCODE run cannot find FASTQ input or reports `.fastq.gz.fastq.gz` | `R1_file_accession`/`R2_file_accession` must be bare stems (no `.fastq.gz` suffix); place `00_raw_data/<accession>.fastq.gz`, leave `R2_file_accession` empty for `single-ended`. |
@@ -308,10 +331,10 @@ supports cluster hooks.
 | bamtobw | `bamtobw` | deeptools 3.5.6 | Same arguments (`-p 10 --binSize 50 --effectiveGenomeSize <config> --normalizeUsing BPM -b … -o 04_bigwig/{sample}.bw`) with `--effectiveGenomeSize {config.effective_genome_size}`; default `2913022398` is the upstream human GRCh38 value, override for non-human references. Strict shell with stale/partial cleanup and non-empty assertion. Upstream does not pin deeptools; resolved from bioconda on 2026-08-15. |
 | combine_count | `combine_count` | python 3.11 + pandas 3.0.5 | run: block ported verbatim to `scripts/combine_count.py` (same merge order and column renaming); per-sample counts gathered via `expand_inputs` over the sample list (the DAG/freshness edge) and passed to the script as `--counts-dir 02_read_align --samples-list "{config.samples_list}"` inside a POSIX shell rule whose path placeholders are double-quoted, so metadata/SRA/output paths containing whitespace stay one argv element; the script also keeps `--counts` for direct callers. Adds a fail-fast check that `[config] db_id` matches the metadata file name (upstream derives DB_ID at load time). Upstream runs in the snakemake base env (`snakemake==8.16 pandas`); snakemake itself is not needed — oxo-flow is the orchestrator. |
 | DGE_analysis | `DGE_analysis` | R 4.3.2, DESeq2 1.42.0, ashr 2.2.63, data.table 1.17.8 | `scripts/DESeq2_diff.R` ported verbatim (design `~group`, contrast `treat`/`control`, `lfcShrink(type="ashr")`, saves exprSet + metadata + diffResults to the .Rds path). `depends_on = ["bamtobw", "build_bam_index"]` ensures every 02_read_align BAM consumer has finished before terminal cleanup. Strict shell clears a stale Rds, removes partial output on Rscript failure, and keeps 02_read_align if analysis fails. Env pins from the upstream Dockerfile (r432 env); r-data.table 1.17.8 pinned (1.18.4 requires r-base >= 4.4 and cannot solve with the pinned r-base 4.3.2); python added for the on_success mail hook. |
-| onsuccess | `DGE_analysis` shell (in-rule) | shell + smtplib | Upstream workflow-level `onsuccess` (`rm -rf 02_read_align` + optional email) runs at the end of the final rule's shell: after Rscript succeeds and all bamtobw/build_bam_index instances are complete, `rm -rf -- 02_read_align` cleans the align intermediates and, when `mail = true`, `scripts/send_mail.py` sends the success email best-effort. The SMTP password is never in config/argv: it is read from a host-side `0600` `sender_password_file` (group/world access rejected); SMTP/OSError/timeout failures are printed without the secret and exit 0, while missing/insecure credentials fail closed (no `|| true` masking). Upstream `client.quit()` NameError fixed. `mail` defaults false, as upstream. Implemented in-rule rather than as `on_success` because engine 0.36 rejects lifecycle hooks on the Slurm cluster path (Traitome/oxo-flow#1599). |
+| onsuccess | `DGE_analysis` shell (in-rule) | shell + smtplib | Upstream workflow-level `onsuccess` (`rm -rf 02_read_align` + optional email) runs at the end of the final rule's shell: after Rscript succeeds and all bamtobw/build_bam_index instances are complete, `rm -rf -- 02_read_align` cleans the align intermediates and, when `mail = true`, `scripts/send_mail.py` sends the success email best-effort. The SMTP password is never in config/argv: it is read from a host-side `0600` `sender_password_file` (group/world access rejected); SMTP/OSError/timeout failures are printed without the secret and exit 0, while missing/insecure credentials fail closed (no `\|\| true` masking). Upstream `client.quit()` NameError fixed. `mail` defaults false, as upstream. Implemented in-rule rather than as `on_success` because engine 0.36 rejects lifecycle hooks on the Slurm cluster path (Traitome/oxo-flow#1599). |
 | onerror | not declared (upstream failure email) | — | The upstream workflow-level `onerror` failure email is not declared because engine 0.36 rejects `[workflow] on_error` hooks on the Slurm cluster path (Traitome/oxo-flow#1599); `mail` defaults false (no-op upstream by default). The login-side batch runner's bark/feishu notifications (`scripts/notify.py`) remain available. Restore the hook once the engine supports cluster lifecycle hooks. |
 | Snakefile_ENCODE | `main_encode.oxoflow` (8 rules) | fastp 1.3.6, star 2.7.11b, samtools 1.22, deeptools 3.5.6, R 4.3.2 | Ported entry point: ENCODE metadata columns (`R1_file_accession`/`R2_file_accession`/`runtype`), `scripts/DESeq2_diff_encode.R` copied verbatim, pre-downloaded FASTQ inputs. `get_raw_data` input function → `scripts/clean_encode.py`: same fastp flags but invoked as an argv list with `subprocess.run` (no `shell=True`, no `&>`; identifiers validated; explicit stdout/stderr log redirection; stale/partial outputs removed and non-empty outputs validated). The shipped `ENCODE_example.txt` fixture is comment-free so pandas reads it directly. Two upstream latent bugs fixed (documented deviations): `data_clean_pair` IndexErrors on single-ended samples, and `align_and_count` declares fixed r1/r2 inputs — both split into paired/single rules gated by `runtype`. DGE terminal cleanup is ordered after all BAM consumers as in the main workflow. Upstream `use_download`/`download_path` is dead code (computed, never read) — dropped. |
-| run.py | `scripts/run_batch.py` | python 3.11 + pandas 3.0.5 | Batch runner ported: metadata validation and SRA checks (multi-SRR values split on the workflow's `[config] srr_separator`, default comma); drives `oxo-flow run … metadata=… db_id=… -j N -r 3` per metadata file (upstream `--restart-times 3`); moves files to `finished/`/`failed/`; bark/feishu via notify.py; summary stats; exits nonzero when any task fails. `--cores` default 79 like upstream; `--profile` maps to upstream `--executor_profile_path`; `--unlock`/`--rerun-incomplete`/`--latency-wait` are native oxo-flow checkpoint semantics — nothing to do. |
+| run.py | `scripts/run_batch.py` | python 3.11 + pandas 3.0.5 | Batch runner ported: metadata validation and SRA checks (multi-SRR values split on the workflow's `[config] srr_separator`, default comma); drives `oxo-flow run <workflow> -j N -r 3 metadata=… db_id=…` per metadata file (upstream `--restart-times 3`); moves files to `finished/`/`failed/`; bark/feishu via notify.py; summary stats; exits nonzero when any task fails. `--cores` default 79 like upstream; `--profile` maps to upstream `--executor_profile_path`; `--unlock`/`--rerun-incomplete`/`--latency-wait` are native oxo-flow checkpoint semantics — nothing to do. |
 | slurm/config.yaml | `profiles/slurm.toml` ([cluster]) | — | Ported: `executor: slurm` → `backend = "slurm"`, `jobs: 100` → `max_submitted = 100`, `runtime=120` → `walltime = "2h"`. Upstream set-threads/set-resources live in the workflow's per-rule resources; the cluster-only align mem bump (64000) is not expressible in a profile, so the pinned 10G applies on the cluster too. Opt-in: `oxo-flow run main.oxoflow --profile slurm`. |
 | config.yaml bark/feishu | `scripts/notify.py` | python 3.11 | Notification helpers ported: `feishu_notification` verbatim from upstream `scripts/utilize.py`; `bark_notification` fixed — the upstream function is a silent no-op (assigns `base_url`, never sends), the port implements the intended GET `{api}/oxo-flow/{contents}`. Notification failures exit 1 but never change a run's outcome (run_batch.py). |
 | scripts/update_json.py | `scripts/update_json.py` (verbatim) | python 3.11 | Copied byte-identical — external-orchestration `file_dict.json` tracker; no caller in either workflow, same as upstream. |

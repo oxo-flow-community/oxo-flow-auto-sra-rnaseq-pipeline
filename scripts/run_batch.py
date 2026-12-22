@@ -137,12 +137,12 @@ def find_oxoflow():
 
 def run_oxoflow(oxo, workflow, metadata_file, db_id, cores, timeout=None,
                 profile=None, root_dir="."):
+    # oxo-flow 0.38.0 requires command flags before positional KEY=VALUE
+    # overrides (a flag after an override is rejected as an unknown override).
     cmd = [
         oxo,
         "run",
         workflow,
-        f"metadata={metadata_file}",
-        f"db_id={db_id}",
         "-j", str(cores),
         "-r", "3",  # upstream --restart-times 3
     ]
@@ -150,6 +150,10 @@ def run_oxoflow(oxo, workflow, metadata_file, db_id, cores, timeout=None,
         cmd.extend(["--profile", profile])
     if timeout:
         cmd.extend(["--timeout", str(timeout)])
+    cmd.extend([
+        f"metadata={metadata_file}",
+        f"db_id={db_id}",
+    ])
     print(f"Running command: {' '.join(cmd)}")
     try:
         subprocess.run(cmd, check=True, cwd=root_dir, capture_output=True,

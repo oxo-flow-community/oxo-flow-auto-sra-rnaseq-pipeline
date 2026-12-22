@@ -59,6 +59,11 @@
 #   path rejects [workflow] on_error hooks (Traitome/oxo-flow#1599), so the
 #   optional failure email hook is not declared here (mail defaults false,
 #   as upstream). Restore it when the engine supports cluster hooks.
+# - oxo-flow 0.38.0 does not prune `temp_output` declarations (01_clean_data/
+#   intermediates persist after success; 00_raw_data/ holds the pre-downloaded
+#   input FASTQs; only 02_read_align is removed by DGE_analysis) and does not
+#   materialize wildcard `benchmark` paths; STAR timings are in the checkpoint
+#   `benchmarks` map. See README Outputs.
 
 [workflow]
 name = "oxo-flow-auto-sra-rnaseq-pipeline-encode"

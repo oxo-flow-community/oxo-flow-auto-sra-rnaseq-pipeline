@@ -337,6 +337,26 @@ class EngineRunTests(unittest.TestCase):
         self.assertTrue(rds.is_file() and rds.stat().st_size > 0)
         self.assertIn("RDS:scripts/DESeq2_diff.R", rds.read_text())
         self.assertFalse((work / "02_read_align").exists(), "DGE terminal cleanup")
+        # Documented output contract for oxo-flow 0.38.0: the raw/clean
+        # intermediates persist after success (temp_output is not pruned);
+        # only 02_read_align is removed by DGE_analysis.
+        for name in ("PAIRED1_R1.fq", "PAIRED1_R2.fq", "PAIRED2_R1.fq",
+                     "PAIRED2_R2.fq", "SINGLE1.fq"):
+            self.assertTrue((work / "00_raw_data" / name).is_file(), name)
+            self.assertTrue((work / "01_clean_data" / name).is_file(), name)
+        # Wildcard benchmark paths are not materialized by 0.38.0; timings
+        # live in the checkpoint benchmarks map.
+        bench_dir = work / "benchmark" / "STAR"
+        self.assertTrue(bench_dir.is_dir())
+        self.assertEqual(list(bench_dir.iterdir()), [])
+        ckpt = json.loads((work / ".oxo-flow" / "checkpoint.json").read_text())
+        align_bench = [
+            v for k, v in ckpt.get("benchmarks", {}).items()
+            if k.startswith("align_and_count")
+        ]
+        self.assertEqual(len(align_bench), 3, ckpt.get("benchmarks"))
+        self.assertTrue(all(isinstance(v.get("wall_time_secs"), (int, float))
+                            for v in align_bench), align_bench)
         for sample in ("PAIRED1", "PAIRED2", "SINGLE1"):
             bw = work / "04_bigwig" / f"{sample}.bw"
             self.assertTrue(bw.is_file(), f"missing bigwig {sample}")
@@ -489,8 +509,13 @@ class EngineRunTests(unittest.TestCase):
         self.assertFalse((work / "02_read_align").exists())
         for sample in ("PAIRED1", "PAIRED2", "SINGLE1"):
             self.assertTrue((work / "04_bigwig" / f"{sample}.bw").is_file(), sample)
-            self.assertTrue((work / "00_raw_data" / f"{sample}_R1.fq").is_file()
-                            or (work / "00_raw_data" / f"{sample}.fq").is_file(), sample)
+        # 00_raw_data/ and 01_clean_data/ survive a successful engine run
+        # (oxo-flow 0.38.0 does not prune temp_output); 02_read_align was
+        # removed by DGE_analysis.
+        for name in ("PAIRED1_R1.fq", "PAIRED1_R2.fq", "PAIRED2_R1.fq",
+                     "PAIRED2_R2.fq", "SINGLE1.fq"):
+            self.assertTrue((work / "00_raw_data" / name).is_file(), name)
+            self.assertTrue((work / "01_clean_data" / name).is_file(), name)
 
     def test_main_shipped_default_config_engine_run_through_combine_count(self):
         tmp = self.tmp / "defaults"
@@ -741,6 +766,17 @@ class EngineRunTests(unittest.TestCase):
         self.assertEqual(values["ENSG000001"], {"ENCsample001": 10, "ENCsample003": 10})
         for acc in ("ENCFF000001", "ENCFF000002", "ENCFF000005"):
             self.assertTrue((work / "00_raw_data" / f"{acc}.fastq.gz").is_file())
+        for name in ("ENCsample001_R1.fq", "ENCsample001_R2.fq", "ENCsample003.fq"):
+            self.assertTrue((work / "01_clean_data" / name).is_file(), name)
+        bench_dir = work / "benchmark" / "STAR"
+        self.assertTrue(bench_dir.is_dir())
+        self.assertEqual(list(bench_dir.iterdir()), [])
+        ckpt = json.loads((work / ".oxo-flow" / "checkpoint.json").read_text())
+        align_bench = [
+            v for k, v in ckpt.get("benchmarks", {}).items()
+            if k.startswith("align_and_count")
+        ]
+        self.assertEqual(len(align_bench), 2, ckpt.get("benchmarks"))
         state = tmp / "stub_state"
         fastp = support.load_records(state, "fastp")
         self.assertEqual(len(fastp), 2)
