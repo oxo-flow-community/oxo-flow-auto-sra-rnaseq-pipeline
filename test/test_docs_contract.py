@@ -247,6 +247,45 @@ class ReadmeStaticContractTests(unittest.TestCase):
         ), "detector must flag a table without the GSE row")
         self.assertFalse(omits_gse_row(self.readme))
 
+    def test_metadata_engine_contract_matches_upstream_port(self):
+        """metadata.json engine contract (workflow-repo-spec schema table):
+        a port declares the UPSTREAM workflow engine (snakemake|nextflow);
+        "oxo-flow" is reserved for originals. The oxo-flow runtime floor
+        stays declared in installation.engine."""
+        meta = json.loads(
+            (support.ROOT / "metadata.json").read_text(encoding="utf-8"))
+
+        def engine_contract_errors(m):
+            errors = []
+            if m.get("origin") == "port" and m.get("engine") not in ("snakemake", "nextflow"):
+                errors.append(
+                    "origin=port must declare the upstream workflow engine "
+                    "(snakemake|nextflow) in engine, got %r; the oxo-flow "
+                    "runtime floor belongs in installation.engine"
+                    % (m.get("engine"),))
+            if "oxo-flow" not in m.get("installation", {}).get("engine", ""):
+                errors.append(
+                    "installation.engine must keep declaring the oxo-flow "
+                    "runtime requirement")
+            return errors
+
+        self.assertEqual(engine_contract_errors(meta), [])
+        self.assertEqual(meta.get("engine"), "snakemake",
+                         "upstream xuzhougeng/auto_sra_rnaseq_pipeline is a "
+                         "Snakemake workflow (Snakefile, rules/*.smk)")
+        # Mutation self-checks: the historical wrong value (a port claiming
+        # engine=oxo-flow) and a dropped oxo-flow runtime floor must both be
+        # flagged by the contract detector.
+        for mutate, label in (
+            (lambda m: m.__setitem__("engine", "oxo-flow"), "engine=oxo-flow"),
+            (lambda m: m["installation"].pop("engine"), "missing installation.engine"),
+            (lambda m: m.__setitem__("engine", None), "engine=null"),
+        ):
+            bad = json.loads(json.dumps(meta))
+            mutate(bad)
+            self.assertTrue(engine_contract_errors(bad),
+                            "engine contract did not catch mutation: %s" % label)
+
     def test_password_file_wording_is_precise_about_argv(self):
         """The rule shells pass --password-file "{config.sender_password_file}":
         only the password contents are absent from config/argv, while the

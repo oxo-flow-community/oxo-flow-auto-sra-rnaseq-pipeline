@@ -3,7 +3,7 @@
   "title": "SRA-powered RNA-seq: .sra archives to differential expression",
   "origin": "port",
   "rating": "live-verified",
-  "engine": "oxo-flow",
+  "engine": "snakemake",
   "source": {
     "repo": "xuzhougeng/auto_sra_rnaseq_pipeline",
     "url": "https://github.com/xuzhougeng/auto_sra_rnaseq_pipeline",
